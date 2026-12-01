@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pagefolio</title>
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <header class="toolbar">
+    <div class="masthead">
+      <div id="destination-summary" class="destination-summary" hidden>
+        <span class="destination-label" data-text="savingTo">保存到</span>
+        <span id="destination-path" class="destination-path"></span>
+        <button id="change-destination" class="text-button" type="button" aria-expanded="false"
+                aria-controls="destination-fields" data-text="change">更改</button>
+      </div>
+      <span id="connection" class="connection" data-state="pending" role="status" data-text="connecting">连接中</span>
+      <div class="utilities">
+        <button id="settings" class="icon-button settings-button" type="button"
+                data-label="settings" data-title="settings" aria-label="设置" title="设置">
+          <span class="settings-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+        </button>
+      </div>
+    </div>
+
+    <section id="destination-fields" class="destination" aria-label="保存目标" data-label="destination">
+      <div class="field">
+        <label for="project" data-text="project">Project</label>
+        <select id="project" title="按 Codex 聊天的本地工作目录分组" data-title="projectHint" disabled>
+          <option value="" disabled hidden selected data-text="chooseProject">选择项目</option>
+        </select>
+      </div>
+      <div class="field">
+        <div class="chat-label">
+          <label for="chat" data-text="chat">聊天</label>
+          <button id="toggle-search" type="button" class="search-toggle" aria-expanded="false" aria-controls="chat-search" disabled data-text="search">搜索</button>
+        </div>
+        <select id="chat" disabled><option value="" disabled hidden selected data-text="projectFirst">先选择项目</option></select>
+      </div>
+      <div id="chat-search" class="chat-search" hidden>
+        <input id="search" type="search" maxlength="100" aria-label="在当前 Project 搜索聊天" data-label="searchLabel" placeholder="搜索此 Project 的聊天" data-placeholder="searchPlaceholder">
+      </div>
+      <p id="chat-status" role="status"></p>
+      <button id="reload-chats" class="retry" type="button" hidden data-text="retryConnection">重试连接</button>
+    </section>
+
+    <div class="page-strip">
+      <div class="page-label">
+        <h1 id="title" data-text="currentPage">当前网页</h1>
+        <p id="domain" class="domain" hidden></p>
+      </div>
+      <button id="capture" type="button" class="icon-button" aria-label="重新读取网页" data-label="reloadPage"
+              title="重新读取网页" data-title="reloadPage">
+        <span class="refresh-icon" aria-hidden="true"></span>
+      </button>
+      <button id="save" class="primary" type="button" disabled data-text="savePage">保存网页</button>
+    </div>
+    <p id="save-status" role="status"></p>
+  </header>
+
+  <main>
+    <section class="reading" aria-label="网页总览和已保存资料" data-label="readingLabel">
+      <div class="tabs">
+        <button id="overview-tab" aria-pressed="true" aria-controls="overview" type="button" data-text="overview">网页总览</button>
+        <button id="sources-tab" aria-pressed="false" aria-controls="sources" type="button" data-text="sources">Sources</button>
+      </div>
+      <div id="overview">
+        <div class="overview-heading">
+          <p id="capture-status" role="status"></p>
+          <div class="overview-modes">
+            <button id="view-summary" class="text-button" type="button" hidden></button>
+            <button id="toggle-models" class="text-button model-toggle" type="button"
+                    aria-expanded="false" aria-controls="summary-tools" hidden data-text="aiSummary">AI 摘要</button>
+          </div>
+        </div>
+        <div id="summary-tools" class="summary-tools" hidden>
+          <label for="summary-model" data-text="model">AI 摘要模型</label>
+          <div class="summary-controls">
+            <select id="summary-model" disabled><option value="" disabled hidden selected data-text="loadingModels">正在读取模型…</option></select>
+            <button id="summarize" type="button" disabled
+                    title="使用所选模型总结提取出的网页正文" data-title="generateHint" data-text="generate">生成摘要</button>
+          </div>
+          <button id="retry-models" class="text-button" type="button" hidden data-text="retryModels">重试读取模型</button>
+        </div>
+        <p id="summary-status" role="status"></p>
+        <div id="lead" class="lead" hidden></div>
+        <div id="summary-actions" class="summary-actions" hidden>
+          <button id="clip-selection" class="text-button clip-button" type="button" data-text="clipSelection">摘录选中文字</button>
+          <div class="summary-secondary">
+            <button id="copy-summary" class="text-button" type="button" data-text="copySummary">复制摘要</button>
+            <button id="save-summary" class="text-button" type="button" data-text="saveSummary" disabled>保存摘要</button>
+            <button id="regenerate-summary" class="text-button" type="button" data-text="regenerateSummary" hidden>重新生成</button>
+          </div>
+        </div>
+        <p id="summary-action-status" role="status"></p>
+        <form id="excerpt-form" class="excerpt-form" hidden>
+          <p id="excerpt-origin" class="source-site"></p>
+          <p id="excerpt-destination" class="excerpt-destination"></p>
+          <blockquote id="excerpt-text"></blockquote>
+          <label for="excerpt-note" data-text="excerptNote">备注（可选）</label>
+          <textarea id="excerpt-note" maxlength="2000" rows="2"></textarea>
+          <div class="excerpt-actions">
+            <button id="save-excerpt" class="text-button" type="submit" data-text="saveExcerpt">保存摘录</button>
+            <button id="close-excerpt" class="text-button" type="button" data-text="close">关闭</button>
+          </div>
+        </form>
+        <ul id="sections" class="outline"></ul>
+      </div>
+      <div id="sources" hidden>
+        <div id="source-header" class="source-header" hidden>
+          <h2 id="source-heading"></h2>
+          <div class="source-header-actions">
+            <button id="refresh-sources" class="icon-button" type="button" data-label="refreshSources" data-title="refreshSources"
+                    aria-label="刷新来源" title="刷新来源">
+              <span class="refresh-icon" aria-hidden="true"></span>
+            </button>
+            <button id="open-chat" class="text-button open-chat-button" type="button" data-text="openChat">在 Codex 中打开</button>
+          </div>
+        </div>
+        <p id="open-chat-status" role="status"></p>
+        <p id="source-status" role="status"></p>
+        <div id="source-tools" class="source-tools" hidden>
+          <input id="source-search" type="search" maxlength="100" aria-label="按标题或域名搜索"
+                 data-label="sourceSearch" placeholder="搜索标题或域名" data-placeholder="sourceSearch">
+          <select id="source-type" aria-label="来源类型" data-label="sourceTypeFilter">
+            <option value="" data-text="sourceTypeAll">全部类型</option>
+            <option value="page" data-text="sourceTypePage">网页</option>
+            <option value="summary" data-text="sourceTypeSummary">摘要</option>
+            <option value="excerpt" data-text="sourceTypeExcerpt">摘录</option>
+          </select>
+          <button id="export-chat" class="text-button export-button" type="button" data-text="exportChat">导出此聊天</button>
+        </div>
+        <p id="source-filter-status" role="status"></p>
+        <p id="source-action-status" role="status"></p>
+        <button id="reveal-export" class="text-button" type="button" data-text="revealExport" hidden>在 Finder 中显示</button>
+        <ul id="source-list"></ul>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
