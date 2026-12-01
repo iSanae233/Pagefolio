@@ -1,0 +1,23 @@
+{
+  "manifest_version": "0.3",
+  "name": "pagefolio",
+  "display_name": "Pagefolio",
+  "version": "1.0.0",
+  "description": "Read saved Pagefolio materials in selected local Claude workspaces.",
+  "author": {"name": "Pagefolio"},
+  "icon": "icon.png",
+  "server": {
+    "type": "python",
+    "entry_point": "server/mcp_server.py",
+    "mcp_config": {
+      "command": "/usr/bin/python3",
+      "args": ["-I", "${__dirname}/server/mcp_server.py"]
+    }
+  },
+  "tools": [
+    {"name": "list_workspaces", "description": "List local Pagefolio Claude workspaces."},
+    {"name": "search_materials", "description": "Search materials in a workspace."},
+    {"name": "read_material", "description": "Read a saved material by ID."}
+  ],
+  "compatibility": {"platforms": ["darwin"], "runtimes": {"python": ">=3.9.0"}}
+}

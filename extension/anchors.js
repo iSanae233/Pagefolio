@@ -198,7 +198,7 @@ export function locatePassage(expectedPage, { id, quote }) {
   let match;
   let bestRank = 0;
   if (needle) {
-    const candidates = [...document.querySelectorAll("main, [role=main], article")];
+    const candidates = [...document.querySelectorAll("main, [role=main], article, [role=article]")];
     // Match the capture root precedence: prefer main landmarks over articles.
     const root = candidates.find(node => node.matches("main, [role=main]") && visible(node))
       ?? candidates.find(visible)

@@ -1,3 +1,6 @@
+import { captureLoadedCaptions, documentText } from "./documents.js";
+import { cacheGet, cachePut, cacheGeneration, summaryKey } from "./cache.js";
+import { connectReader, transferFile } from "./native.js";
 import { locatePassage, pageIdentity, passageURL, readPageSelection, savedPassage } from "./anchors.js";
 import { capturePage } from "./capture.js";
 import { connectorError, localizeDocument, msg, normalizeLanguage, translate } from "./i18n.js";
@@ -30,8 +33,27 @@ const excerptForm = element("excerpt-form");
 const saveExcerpt = element("save-excerpt");
 let draftExcerpt;
 let language = "zh";
+let provider = "codex";
+let connectorScope = null;
+let connectorCapabilities;
+let cacheEnabled = true;
+let cacheEpoch = 0;
+let connectionGeneration = 0;
+let connectionVerification;
+let connected = false;
+const context = () => ({ provider, scope: connectorScope });
+const canSummarize = () => connected && provider === "codex" && connectorCapabilities?.summaryAvailable === true;
+const summaryConfig = model => ({
+  model, language: element("summary-language").value,
+  mode: element("summary-mode").value,
+  instruction: element("summary-mode").value === "custom" ? element("summary-instruction").value.trim() : "",
+});
 const statuses = new Map();
 const t = (key, vars) => translate(msg(key, vars), language);
+
+function sameSummaryConfig(summary, config) {
+  return Boolean(summary && ["model", "language", "mode", "instruction"].every(key => summary[key] === config[key]));
+}
 
 function status(id, message, state = "") {
   const node = element(id);
@@ -75,14 +97,14 @@ let saving = false;
 let editingDestination = false;
 let openingChat = false;
 let pendingSummary;
-let lastSummary;
 let models = new Map();
+let modelLoadVersion = 0;
 let projects = new Map();
 
 async function host(action, args = {}) {
   let response;
   try {
-    response = await chrome.runtime.sendNativeMessage(hostName, { action, ...args });
+    response = await chrome.runtime.sendNativeMessage(hostName, { action, ...context(), ...args });
   } catch (error) {
     if (/specified native messaging host not found|host not found|not registered/i.test(error.message)) {
       throw uiError(msg("connectorMissing"));
@@ -123,12 +145,18 @@ function updateDestination() {
 
 function updateSave() {
   const name = selectedChatName();
-  save.disabled = !currentPage || !name || chat.disabled || saving;
+  save.disabled = !connected || !currentPage || !name || chat.disabled || saving;
   saveSummary.disabled = save.disabled;
-  saveExcerpt.disabled = !draftExcerpt || !name || chat.disabled || saving;
+  saveExcerpt.disabled = !connected || !draftExcerpt || !name || chat.disabled || saving;
   save.title = name ? t("savePageHint", { chat: name }) : t("selectDestination");
   saveSummary.title = name ? t("saveSummaryHint", { chat: name }) : t("selectDestination");
   updateDestination();
+  const match = currentPage && displayedSourceThread === chat.value
+    && displayedSources.some(source => source.snapshotId && source.url === currentPage.url && source.kind !== "excerpt");
+  element("saved-indicator").hidden = !match;
+  for (const id of ["backup-chat", "backup-project", "backup-file", "document-file", "import-transcript"]) {
+    element(id).disabled = !connected || !chat.value;
+  }
 }
 
 function renderOverview({ lead, sections }, pageURL) {
@@ -136,13 +164,18 @@ function renderOverview({ lead, sections }, pageURL) {
   element("lead").replaceChildren(...lead.map(point => create("p", point)));
   const outline = element("sections");
   outline.replaceChildren();
+  element("outline-controls").hidden = !sections.length;
+  element("section-jump").replaceChildren(placeholder("jumpSection"),
+    ...sections.map((section, index) => new Option(section.title, String(index))));
+  element("section-jump").value = "";
   const stack = [];
-  for (const section of sections) {
+  for (const [sectionIndex, section] of sections.entries()) {
     while (stack.length && stack.at(-1).level >= section.level) stack.pop();
     const parent = stack.at(-1);
     const row = create("li");
     const details = create("details");
     details.open = true;
+    details.dataset.section = String(sectionIndex);
     const summary = create("summary", section.title);
     details.append(summary);
     if (section.id) {
@@ -196,6 +229,7 @@ function clearCapturedPage() {
   element("lead").hidden = true;
   element("lead").replaceChildren();
   element("sections").replaceChildren();
+  element("outline-controls").hidden = true;
   return captureVersion;
 }
 
@@ -231,16 +265,15 @@ async function capture(expectedTabId, { duringLoad = false } = {}) {
     page.archived = toArchivedDocument(page);
     page.tabId = tab.id;
     page.documentId = result.documentId;
-    if (lastSummary?.url === page.url && lastSummary.body === page.body) {
-      page.summary = lastSummary.summary;
-    }
+
     currentPage = page;
     status("domain", new URL(page.url).hostname);
     element("domain").hidden = false;
     status("title", page.title || msg("untitledPage"));
     element("title").title = element("title").textContent;
     showOverview(page);
-    modelToggle.hidden = false;
+    modelToggle.hidden = provider !== "codex";
+    restoreSummary(page).catch(() => {});
     const target = result.documentId ? { tabId: tab.id, documentIds: [result.documentId] } : { tabId: tab.id };
     chrome.scripting.executeScript({ target, func: installSelectionClipper }).catch(() => {});
   } catch (error) {
@@ -251,9 +284,31 @@ async function capture(expectedTabId, { duringLoad = false } = {}) {
 }
 
 function updateSummaryControls() {
-  modelSelect.disabled = !models.size || Boolean(pendingSummary);
-  summarize.disabled = !currentPage || !modelSelect.value || Boolean(pendingSummary);
-  regenerate.disabled = Boolean(pendingSummary) || !models.has(currentPage?.summary?.model);
+  element("summary-account-warning").hidden = !connected || provider !== "codex" || canSummarize();
+  modelSelect.disabled = !canSummarize() || !models.size || Boolean(pendingSummary);
+  summarize.disabled = !canSummarize() || !currentPage || !modelSelect.value || Boolean(pendingSummary);
+  regenerate.disabled = !canSummarize() || Boolean(pendingSummary) || !models.has(currentPage?.summary?.model);
+  element("document-summary-warning").hidden = element("summary-account-warning").hidden;
+  for (const control of document.querySelectorAll(".document-summary-controls")) {
+    updateDocumentSummaryControls(control);
+  }
+}
+
+function updateDocumentSummaryControls(control) {
+  const model = control.querySelector("select"), button = control.querySelector("button");
+  const available = canSummarize() && models.size > 0;
+  const busy = control.dataset.busy === "true";
+  control.hidden = !available;
+  if (available && !busy) {
+    const selected = model.value;
+    const choices = [...models.values()];
+    if (choices.length !== model.options.length || choices.some((item, index) =>
+      item.id !== model.options[index].value || item.name !== model.options[index].textContent)) {
+      model.replaceChildren(...choices.map(item => new Option(item.name, item.id)));
+    }
+    model.value = models.has(selected) ? selected : models.has(modelSelect.value) ? modelSelect.value : choices[0].id;
+  }
+  model.disabled = button.disabled = busy || !available;
 }
 
 function selectedOverview(page) {
@@ -275,18 +330,28 @@ function showOverview(page, rerender = true) {
 }
 
 async function loadModels() {
+  const generation = connectionGeneration, version = ++modelLoadVersion;
+  const active = () => generation === connectionGeneration && version === modelLoadVersion && canSummarize();
   const retry = element("retry-models");
   retry.hidden = true;
   status("summary-status", "");
+  if (!canSummarize()) {
+    models.clear();
+    modelSelect.replaceChildren(placeholder("chooseModel"));
+    updateSummaryControls();
+    return;
+  }
   try {
     const available = await readPages("listSummaryModels", {}, "models");
     const { lastSummaryModel } = await chrome.storage.local.get("lastSummaryModel");
+    if (!active()) return;
     models = new Map(available.map(model => [model.id, model]));
     if (!available.length) throw uiError(msg("modelsUnavailable"));
     modelSelect.replaceChildren(placeholder("chooseModel"),
       ...available.map(model => new Option(model.name, model.id)));
     modelSelect.value = models.has(lastSummaryModel) ? lastSummaryModel : "";
   } catch {
+    if (!active()) return;
     models.clear();
     modelSelect.replaceChildren(placeholder("modelsUnavailable"));
     modelSelect.value = "";
@@ -295,35 +360,120 @@ async function loadModels() {
   updateSummaryControls();
 }
 
-async function generateSummary(force = false) {
-  const page = currentPage;
-  if (!page || pendingSummary) return;
-  const model = force ? selectedOverview(page)?.model : modelSelect.value;
-  if (!models.has(model)) return;
-  const summaryLanguage = language;
-  if (!force && page.summary?.model === model && page.summary.language === summaryLanguage) {
+async function restoreSummary(page = currentPage, verified = false) {
+  const scope = connectorScope;
+  const epoch = cacheEpoch;
+  if (!page) return;
+  const config = summaryConfig(modelSelect.value);
+  if (page.summary && !sameSummaryConfig(page.summary, config)) {
+    delete page.summary;
+    page.showLocal = true;
+    if (currentPage === page) showOverview(page);
+  }
+  if (!canSummarize() || !scope || !cacheEnabled) return;
+  if (!verified && !await verifyConnection()) return;
+  const key = await summaryKey(scope, page, config);
+  const summary = await cacheGet(key);
+  if (summary && canSummarize() && currentPage === page && connectorScope === scope && cacheEpoch === epoch &&
+      JSON.stringify(config) === JSON.stringify(summaryConfig(modelSelect.value))) {
+    page.summary = summary;
     page.showLocal = false;
     showOverview(page);
-    return;
+    status("summary-status", msg("cacheHit"));
   }
+}
 
-  const isCurrent = () => currentPage?.url === page.url && currentPage.body === page.body;
+function verifyConnection() {
+  const generation = connectionGeneration;
+  if (connectionVerification?.generation === generation) return connectionVerification.promise;
+  const promise = verifyConnectionOnce(generation).finally(() => {
+    if (connectionVerification?.promise === promise) connectionVerification = undefined;
+  });
+  connectionVerification = { generation, promise };
+  return promise;
+}
+
+async function verifyConnectionOnce(generation) {
+  try {
+    const next = await host("getCapabilities", { scope: null });
+    if (generation !== connectionGeneration) return false;
+    if (!connected || !next.scope || next.version !== "1.0.0" || next.scope !== connectorScope) {
+      await loadChats();
+      return false;
+    }
+    const eligibilityChanged = next.summaryAvailable !== connectorCapabilities?.summaryAvailable;
+    connectorCapabilities = next;
+    if (eligibilityChanged && provider === "codex") {
+      loadModels().then(() => restoreSummary(currentPage, true)).catch(() => {});
+    }
+    return true;
+  } catch {
+    if (generation === connectionGeneration) {
+      connected = false;
+      connectorScope = null;
+      ++sourceVersion;
+      ++documentGeneration;
+      displayedSourceThread = "";
+      element("document-list").replaceChildren();
+      project.disabled = true;
+      sourceCache.clear();
+      renderSources([]);
+      if (currentPage) {
+        delete currentPage.summary;
+        showOverview(currentPage);
+      }
+      chat.disabled = true;
+      updateSave();
+      updateSummaryControls();
+      status("connection", msg("connectionUnavailable"), "error");
+      retry.hidden = false;
+    }
+    return false;
+  }
+}
+
+async function generateSummary(force = false) {
+  const page = currentPage;
+  if (!page || pendingSummary || !canSummarize() || !await verifyConnection() || !canSummarize() || page !== currentPage) return;
+  const scope = connectorScope;
+  const epoch = cacheEpoch;
+  const model = modelSelect.value;
+  if (!models.has(model)) return;
+  const config = summaryConfig(model);
+  const key = await summaryKey(scope, page, config);
+  const generation = cacheEnabled ? await cacheGeneration() : null;
+  const isCurrent = () => currentPage === page && connectorScope === scope && canSummarize() && sameSummaryConfig(config, summaryConfig(modelSelect.value));
+  if (!force) {
+    const cached = cacheEnabled ? await cacheGet(key) : null;
+    if (!isCurrent()) return;
+    if (cached) {
+      page.summary = cached;
+      page.showLocal = false;
+      showOverview(page);
+      status("summary-status", msg("cacheHit"));
+      return;
+    }
+  }
+  if (pendingSummary || !isCurrent()) return;
   pendingSummary = page;
   status("summary-action-status", "");
   updateSummaryControls();
-  status("summary-status", msg("generating", { model: models.get(model).name }));
+  const progress = msg("generating", { model: models.get(model).name });
+  status("summary-status", progress);
   try {
-    const input = summaryInput(page.body, summaryLanguage);
-    const response = await host("summarize", { model, title: page.title, body: input.body, language: summaryLanguage });
-    const summary = { ...response, inputTruncated: input.truncated || response.inputTruncated, language: summaryLanguage };
-    lastSummary = { url: page.url, body: page.body, summary };
-    if (isCurrent()) {
-      currentPage.summary = summary;
-      currentPage.showLocal = false;
+    const input = summaryInput(page.body, config.language);
+    const response = await host("summarize", { ...config, title: page.title, body: input.body });
+    const summary = { ...response, ...config, inputTruncated: input.truncated || response.inputTruncated };
+    if (connectorScope === scope && provider === "codex") {
+      if (cacheEnabled && cacheEpoch === epoch) await cachePut(key, summary, generation);
+      if (isCurrent()) {
+        page.summary = summary;
+        page.showLocal = false;
+      }
     }
-    status("summary-status", "");
+    if (statuses.get("summary-status") === progress) status("summary-status", "");
   } catch (error) {
-    status("summary-status", isCurrent() ? errorText(error) : "", "error");
+    if (statuses.get("summary-status") === progress) status("summary-status", isCurrent() ? errorText(error) : "", isCurrent() ? "error" : "");
   } finally {
     pendingSummary = undefined;
     updateSummaryControls();
@@ -334,16 +484,24 @@ async function generateSummary(force = false) {
 async function readPages(action, args, property) {
   const items = [];
   const cursors = new Set();
+  const scope = connectorScope;
+  const selectedProvider = provider;
+  const connection = selectedProvider === "codex" && connectorCapabilities?.readSession ? connectReader(scope) : null;
   let cursor;
-  do {
-    const page = await host(action, { ...args, paged: true, cursor });
-    // Older helpers supply a plain array for their first page.
-    items.push(...(Array.isArray(page) ? page : page[property]));
-    cursor = page.nextCursor;
-    if (cursor && cursors.has(cursor)) throw uiError(msg("paginationFailure"));
-    cursors.add(cursor);
-  } while (cursor);
-  return items;
+  try {
+    if (connection) await connection.ready;
+    do {
+      const payload = { action, ...args, paged: true, cursor, provider: selectedProvider, scope };
+      const page = await (connection ? connection.request(payload) : host(action, payload));
+      items.push(...(Array.isArray(page) ? page : page[property]));
+      cursor = page.nextCursor;
+      if (cursor && (cursors.has(cursor) || cursors.size >= 5000)) throw uiError(msg("paginationFailure"));
+      cursors.add(cursor);
+    } while (cursor);
+    return items;
+  } finally {
+    connection?.close();
+  }
 }
 
 // Use the full directory as the project key so unrelated same-name folders stay separate.
@@ -379,6 +537,9 @@ function toggleSearch(open, selected) {
 }
 
 async function loadChats() {
+  const generation = ++connectionGeneration;
+  connected = false;
+  updateSummaryControls();
   retry.hidden = true;
   status("connection", msg("connecting"), "pending");
   status("chat-status", "");
@@ -388,8 +549,27 @@ async function loadChats() {
   searchToggle.disabled = true;
   updateSave();
   try {
-    const { lastProject, lastChat } = await chrome.storage.local.get(["lastProject", "lastChat"]);
+    const capabilities = await host("getCapabilities", { scope: null });
+    if (generation !== connectionGeneration) return;
+    if (capabilities.version !== "1.0.0") throw uiError(msg("connectorUpgrade"));
+    if (!capabilities.scope) throw uiError(msg("connectionUnavailable"));
+    if (connectorScope !== capabilities.scope) {
+      ++sourceVersion;
+      displayedSourceThread = "";
+      sourceCache.clear();
+      sourceLoads.clear();
+      renderSources([]);
+      element("document-list").replaceChildren();
+      if (currentPage) { delete currentPage.summary; showOverview(currentPage); }
+    }
+    connectorScope = capabilities.scope;
+    connectorCapabilities = capabilities;
+    const prefix = provider === "claude" ? "claude" : "";
+    const keys = [prefix + "lastProject", prefix + "lastChat"];
+    const last = await chrome.storage.local.get(keys);
+    const lastProject = last[keys[0]], lastChat = last[keys[1]];
     const threads = await readPages("listChats", {}, "threads");
+    if (generation !== connectionGeneration) return;
     const threadsById = new Map(threads.map(thread => [
       thread.id, thread,
     ]));
@@ -415,16 +595,42 @@ async function loadChats() {
     const previousChat = threadsById.get(lastChat);
     const previousProject = lastProject || (previousChat && projectKey(previousChat));
     project.value = projects.has(previousProject) ? previousProject : "";
+    connected = true;
     updateChats(lastChat);
     project.disabled = !projects.size;
     status("connection", msg("connected"), "success");
-    if (!projects.size) status("chat-status", msg("noChats"));
+    element("create-workspace").hidden = provider !== "claude";
+    element("open-chat").hidden = provider !== "codex";
+    if (!projects.size) status("chat-status", msg(provider === "claude" ? "documentEmpty" : "noChats"));
+    if (provider === "codex") await loadModels();
+    else {
+      models.clear();
+      modelToggle.hidden = true;
+      status("summary-status", msg("claudeHint"));
+      updateSummaryControls();
+    }
+    if (generation !== connectionGeneration) return;
+    if (currentPage) modelToggle.hidden = provider !== "codex";
+    restoreSummary(currentPage, true).catch(() => {});
+    if (chat.value && element("sources").hidden) loadSources(false, true);
   } catch (error) {
+    if (generation !== connectionGeneration) return;
+    connected = false;
+    connectorScope = null;
+    ++sourceVersion;
+    ++documentGeneration;
+    sourceCache.clear();
+    displayedSourceThread = "";
+    renderSources([]);
+    element("document-list").replaceChildren();
+    if (currentPage) { delete currentPage.summary; showOverview(currentPage); }
     retry.hidden = false;
     status("connection", msg("connectionUnavailable"), "error");
     status("chat-status", errorText(error), "error");
   }
-  if (!element("sources").hidden) loadSources();
+  if (generation !== connectionGeneration) return;
+  if (!element("sources").hidden && connected) loadSources(false, true);
+  if (!element("documents").hidden && connected) loadDocuments();
 }
 
 function localizedText(node, key) {
@@ -504,6 +710,8 @@ async function jumpToPassage(url, target, fromExcerpt = false) {
 }
 
 function sourcePreview(source, threadId) {
+  const scope = connectorScope, selectedProvider = provider;
+  const active = () => activeSelection(threadId, scope, selectedProvider);
   const details = create("details");
   const caption = localizedText(create("summary"), source.kind === "excerpt" ? "previewExcerpt" : "previewSummary");
   caption.className = "text-button preview-toggle";
@@ -520,7 +728,9 @@ function sourcePreview(source, threadId) {
     content.replaceChildren(localizedText(feedback, "previewLoading"));
     const args = { threadId, snapshotId: source.snapshotId };
     try {
-      const snapshot = await host("readSnapshot", args);
+      if (!active() || !await verifyConnection() || !active()) return;
+      const snapshot = await host("readSnapshot", { ...args, scope, provider: selectedProvider });
+      if (!active()) return;
       const body = create("pre", snapshot.text);
       body.className = "source-preview-text";
       const actions = create("div");
@@ -533,6 +743,7 @@ function sourcePreview(source, threadId) {
         button.className = "text-button";
         button.addEventListener("click", async () => {
           try {
+            if (!active() || !await verifyConnection() || !active()) return;
             await callback();
             localizedText(feedback, success);
           } catch {
@@ -570,12 +781,14 @@ function sourceType(source) {
 }
 
 async function retrySourceLink(button, source, threadId) {
+  const scope = connectorScope, selectedProvider = provider;
+  if (!activeSelection(threadId, scope, selectedProvider) || !await verifyConnection()) return;
   button.disabled = true;
   status("source-action-status", "");
   try {
     const result = await host("retryAttachment", { threadId, snapshotId: source.snapshotId });
     if (!result.attached) throw uiError(msg("retryLinkFailed"));
-    await updateSavedSource(threadId, { ...source, association: "linked" });
+    if (connectorScope === scope && provider === selectedProvider) await updateSavedSource(threadId, { ...source, association: "linked" }, scope, selectedProvider);
     if (chat.value === threadId) status("source-action-status", msg("retryLinkDone"), "success");
   } catch {
     if (chat.value === threadId) status("source-action-status", msg("retryLinkFailed"), "error");
@@ -608,6 +821,8 @@ function sourceRow(source, threadId) {
   const meta = create("span");
   meta.className = "source-meta";
   meta.append(kind, domain);
+  if (source.savedAt) meta.append(create("span", new Date(source.savedAt).toLocaleDateString()));
+  if (source.favorite) meta.append(create("span", "★"));
   content.append(title, meta);
   link.append(content, arrow);
   row.append(link);
@@ -620,14 +835,38 @@ function sourceRow(source, threadId) {
     }[state]);
     badge.dataset.association = state;
     relation.append(badge);
-    if (state !== "linked") {
+    if (provider === "codex" && state !== "linked") {
       const retry = localizedText(create("button"), "retryLink");
       retry.type = "button";
       retry.className = "text-button";
       retry.addEventListener("click", () => retrySourceLink(retry, source, threadId));
       relation.append(retry);
     }
-    row.append(relation, sourcePreview(source, threadId));
+    const scope = connectorScope, selectedProvider = provider;
+    const actions = create("div");
+    actions.className = "preview-actions";
+    const action = (label, handler) => {
+      const button = localizedText(create("button"), label);
+      button.className = "text-button";
+      button.addEventListener("click", async () => {
+        if (!activeSelection(threadId, scope, selectedProvider) || !await verifyConnection()) return;
+        button.disabled = true;
+        try {
+          await handler();
+          if (activeSelection(threadId, scope, selectedProvider)) await loadSources(true);
+        } catch { status("source-action-status", msg("connectorRequest"), "error"); }
+        finally { button.disabled = false; }
+      });
+      actions.append(button);
+    };
+    action(source.favorite ? "unfavorite" : "favorite", () => host("editSource", { threadId, snapshotId: source.snapshotId, favorite: !source.favorite }));
+    action("editNote", async () => {
+      const note = prompt(t("editNote"), source.note || "");
+      if (note !== null) await host("editSource", { threadId, snapshotId: source.snapshotId, note: note.slice(0, 2000) });
+    });
+    if (provider === "codex" && state === "linked") action("unlinkSource", () =>
+      confirm(t("unlinkConfirm")) && host("unlinkSource", { threadId, snapshotId: source.snapshotId }));
+    row.append(relation, actions, sourcePreview(source, threadId));
   }
   return row;
 }
@@ -638,7 +877,7 @@ function mergeSources(sources) {
     try {
       const url = new URL(source.url);
       if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
-      const key = source.kind === "excerpt" && source.snapshotId ? source.snapshotId : url.href;
+      const key = source.snapshotId || url.href;
       const current = links.get(key);
       if (!current || (!current.snapshotId && source.snapshotId) || (!current.title && source.title)) {
         links.set(key, {
@@ -646,6 +885,7 @@ function mergeSources(sources) {
           snapshotId: source.snapshotId ?? current?.snapshotId, kind: source.kind ?? current?.kind,
           savedAs: source.savedAs ?? current?.savedAs, summaryModel: source.summaryModel ?? current?.summaryModel,
           association: source.snapshotId ? source.association ?? "unknown" : current?.association,
+          savedAt: source.savedAt ?? current?.savedAt, favorite: source.favorite === true, note: source.note ?? current?.note,
         });
       }
     } catch {
@@ -657,52 +897,48 @@ function mergeSources(sources) {
   return results.filter(source => source.snapshotId || !snapshotURLs.has(new URL(source.url).href));
 }
 
-const cacheKey = threadId => "sources:v4:" + threadId;
+const cacheKey = (threadId, scope = connectorScope, selectedProvider = provider) => scope ? "sources:" + selectedProvider + ":" + scope + ":" + threadId : null;
 
-async function cachedSources(threadId) {
-  try {
-    const key = cacheKey(threadId);
-    const value = (await chrome.storage.session.get(key))[key];
-    if (Array.isArray(value)) return value;
-  } catch {
-    // The panel can still use its memory if session storage is unavailable.
-  }
-  return sourceCache.get(threadId);
+async function cachedSources(threadId, scope = connectorScope, selectedProvider = provider) {
+  const key = cacheKey(threadId, scope, selectedProvider);
+  if (!key) return null;
+  return sourceCache.get(key) ?? (cacheEnabled ? await cacheGet(key) : null);
 }
 
-async function storeSources(threadId, sources) {
-  sourceCache.set(threadId, sources);
-  try {
-    await chrome.storage.session.set({ [cacheKey(threadId)]: sources });
-  } catch {
-    // Remove an older stored copy so it cannot hide the most recent in-memory list.
-    try {
-      await chrome.storage.session.remove(cacheKey(threadId));
-    } catch {
-      // The in-memory list is still available to this panel.
-    }
-  }
+async function storeSources(threadId, sources, generation = null, scope = connectorScope, selectedProvider = provider) {
+  const key = cacheKey(threadId, scope, selectedProvider);
+  if (!key) return;
+  const record = { updatedAt: Date.now(), sources };
+  sourceCache.set(key, record);
+  while (sourceCache.size > 20) sourceCache.delete(sourceCache.keys().next().value);
+  if (cacheEnabled && generation !== null) await cachePut(key, record, generation);
 }
 
 function fetchSources(threadId) {
   if (sourceLoads.has(threadId)) return sourceLoads.get(threadId);
+  const scope = connectorScope;
+  const sourceProvider = provider;
+  const epoch = cacheEpoch;
   const request = (async () => {
+    const generation = cacheEnabled ? await cacheGeneration() : null;
+    if (connectorScope !== scope || provider !== sourceProvider) return {sources: [], incomplete: true};
     const feeds = await Promise.allSettled([
       readPages("listNativeSources", { threadId, linksOnly: true }, "sources"),
       readPages("listSources", { threadId }, "sources"),
       readPages("listProvidedSources", { threadId, batch: true }, "sources"),
+      readPages("listImportedLinks", { threadId }, "sources"),
     ]);
-    const [native, saved, provided] = feeds;
+    const [native, saved, provided, imported] = feeds;
     const linked = new Set((native.value ?? []).map(item => item.linkedSnapshotId).filter(Boolean));
     const snapshots = (saved.value ?? []).map(source => ({
       ...source,
       association: linked.has(source.snapshotId) ? "linked" : native.status === "fulfilled" ? "local" : "unknown",
     }));
-    const sources = mergeSources([...(native.value ?? []), ...snapshots, ...(provided.value ?? [])]);
+    const sources = mergeSources([...(native.value ?? []), ...snapshots, ...(provided.value ?? []), ...(imported.value ?? [])]);
     const incomplete = feeds.some(feed => feed.status === "rejected");
-    if (!incomplete) await storeSources(threadId, sources);
+    if (!incomplete && connectorScope === scope && provider === sourceProvider && cacheEpoch === epoch) await storeSources(threadId, sources, generation, scope, sourceProvider);
     return { sources, incomplete };
-  })().finally(() => sourceLoads.delete(threadId));
+  })().finally(() => { if (sourceLoads.get(threadId) === request) sourceLoads.delete(threadId); });
   sourceLoads.set(threadId, request);
   return request;
 }
@@ -717,6 +953,13 @@ function applySourceFilter() {
   });
   element("source-tools").hidden = !displayedSources.length;
   exportButton.disabled = exporting || !displayedSources.length || displayedSourceThread !== chat.value;
+  const sort = element("source-sort").value;
+  filtered.sort((a, b) => {
+    if (sort === "title") return a.title.localeCompare(b.title);
+    if (sort === "domain") return new URL(a.url).hostname.localeCompare(new URL(b.url).hostname);
+    if (sort === "favorite" && Boolean(a.favorite) !== Boolean(b.favorite)) return Number(b.favorite) - Number(a.favorite);
+    return (b.savedAt ?? "").localeCompare(a.savedAt ?? "");
+  });
   element("source-list").replaceChildren(...filtered.map(source => sourceRow(source, displayedSourceThread)));
   status("source-filter-status", query || type
     ? msg(filtered.length ? "sourceFilterCount" : "sourceFilterEmpty", {
@@ -725,8 +968,10 @@ function applySourceFilter() {
 }
 
 function renderSources(sources) {
+  if (JSON.stringify(displayedSources) === JSON.stringify(sources) && sources.length) return;
   displayedSources = sources;
   applySourceFilter();
+  updateSave();
 }
 
 function sendExportLinks(port, sources) {
@@ -763,7 +1008,7 @@ function exportFromCache(threadId, chatName, sources) {
       reject(new Error(chrome.runtime.lastError?.message || "Export connection closed."));
     });
     try {
-      port.postMessage({ action: "exportChatBegin", threadId, chatName });
+      port.postMessage({ action: "exportChatBegin", ...context(), threadId, chatName });
       sendExportLinks(port, sources);
       port.postMessage({ action: "exportChatCommit" });
     } catch (error) {
@@ -801,9 +1046,16 @@ function showSourceCount(count) {
   status("source-status", msg(key, { count }));
 }
 
-async function loadSources(refresh = false) {
+const sourceControlsActive = () => {
+  const list = element("source-list");
+  return Boolean(list.querySelector("details[open]") || list.contains(document.activeElement));
+};
+
+async function loadSources(refresh = false, alreadyVerified = false, background = false) {
+  if (!connected) return;
   const version = ++sourceVersion;
   const threadId = chat.value;
+  const scope = connectorScope, sourceProvider = provider;
   element("source-header").hidden = !threadId;
   element("source-heading").textContent = chat.selectedOptions[0]?.textContent ?? "";
   openChat.disabled = !threadId || chat.disabled || openingChat;
@@ -821,38 +1073,58 @@ async function loadSources(refresh = false) {
   }
   if (!threadId) return;
 
-  const active = () => version === sourceVersion && threadId === chat.value;
+  const active = () => version === sourceVersion && activeSelection(threadId, scope, sourceProvider);
+  if ((!alreadyVerified && !await verifyConnection()) || !active()) return;
   const cached = await cachedSources(threadId);
   if (!active()) return;
+  if (background && sourceControlsActive()) return;
   if (cached) {
-    renderSources(cached);
-    if (!refresh && !sourceLoads.has(threadId)) {
+    renderSources(cached.sources);
+    element("cache-time").textContent = t("cacheUpdated", { time: new Date(cached.updatedAt).toLocaleString() });
+    if (!refresh && !sourceLoads.has(threadId) && Date.now() - cached.updatedAt < 300_000) {
       refreshSources.disabled = chat.disabled;
-      showSourceCount(cached.length);
+      showSourceCount(cached.sources.length);
       return;
     }
-  }
+  } else element("cache-time").textContent = "";
 
   refreshSources.disabled = true;
   status("source-status", msg(cached ? "refreshingSources" : "loadingSources"));
   const { sources, incomplete } = await fetchSources(threadId);
   if (!active()) return;
   refreshSources.disabled = chat.disabled;
+  if (background && sourceControlsActive()) {
+    showSourceCount(displayedSources.length);
+    return;
+  }
   if (incomplete) {
-    renderSources(cached ? mergeSources([...sources, ...cached]) : sources);
+    if (!await verifyConnection() || !active()) return;
+    if (background && sourceControlsActive()) {
+      showSourceCount(displayedSources.length);
+      return;
+    }
+    renderSources(cached ? mergeSources([...sources, ...cached.sources]) : sources);
     status("source-status", msg(cached ? "sourceRefreshError" : "someSources"), "error");
   } else {
     renderSources(sources);
     showSourceCount(sources.length);
+    element("cache-time").textContent = t("cacheUpdated", { time: new Date().toLocaleString() });
   }
 }
 
-async function updateSavedSource(threadId, source) {
-  // Let an already-started read finish so it cannot overwrite the saved link.
+async function updateSavedSource(threadId, source, scope, selectedProvider) {
+  const matches = () => connectorScope === scope && provider === selectedProvider && connected;
   await sourceLoads.get(threadId);
-  const cached = await cachedSources(threadId);
-  if (cached) await storeSources(threadId, mergeSources([source, ...cached]));
-  if (threadId === chat.value && !element("sources").hidden) await loadSources();
+  if (!matches()) return;
+  const cached = await cachedSources(threadId, scope, selectedProvider);
+  if (!matches()) return;
+  if (cached) {
+    const old = cached.sources.find(item => source.snapshotId && item.snapshotId === source.snapshotId);
+    const merged = mergeSources([{ ...old, ...source }, ...cached.sources]);
+    await storeSources(threadId, merged, null, scope, selectedProvider);
+    if (activeSelection(threadId, scope, selectedProvider)) renderSources(merged);
+  }
+  if (activeSelection(threadId, scope, selectedProvider)) await loadSources(true);
 }
 
 async function copyOverview() {
@@ -868,9 +1140,10 @@ async function copyOverview() {
 }
 
 async function savePage(summaryOnly = false) {
-  if (!currentPage || !chat.value || chat.disabled || saving) return;
+  const page = currentPage, threadId = chat.value, scope = connectorScope, selectedProvider = provider;
+  if (!page || !threadId || chat.disabled || saving || !await verifyConnection()
+      || page !== currentPage || !activeSelection(threadId, scope, selectedProvider)) return;
   const version = captureVersion;
-  const threadId = chat.value;
   const { url, title, archived } = currentPage;
   const truncated = currentPage.truncated || archived.truncated;
   const summary = selectedOverview(currentPage);
@@ -885,10 +1158,11 @@ async function savePage(summaryOnly = false) {
     const result = await host("saveSource", {
       threadId, url, title, body: archived.body, bodyFormat: "markdown-v3", linksTruncated: archived.linksTruncated, overview, truncated,
       attachToChat: true, replaceSummary: true, includeSnapshot: true, savedAs,
-      summaryModel: summary?.model, summaryTruncated: Boolean(summary && (truncated || summary.inputTruncated)),
+      summaryModel: summary?.model, summaryMode: summary?.mode, summaryLanguage: summary?.language, summaryTruncated: Boolean(summary && (truncated || summary.inputTruncated)),
     });
     if (version === captureVersion && threadId === chat.value) {
-      if (result.attached) {
+      if (provider === "claude") status(feedback, msg("localSaved"), "success");
+      else if (result.attached) {
         status(feedback, msg(summaryOnly ? "savedSummaryTo" : "savedPageTo", {
           chat: destinationName, summary: msg(summary ? "aiSummaryType" : "localSummaryType"),
         }), "success");
@@ -896,10 +1170,10 @@ async function savePage(summaryOnly = false) {
         status(feedback, msg(result.attached === false ? "attachRetry" : "attachUpgrade"), "error");
       }
     }
-    await updateSavedSource(threadId, {
-      url, title, snapshotId: result.snapshotId, savedAs, summaryModel: summary?.model,
+    if (connectorScope === scope && provider === selectedProvider) await updateSavedSource(threadId, {
+      url, title, snapshotId: result.snapshotId, savedAs, savedAt: new Date().toISOString(), summaryModel: summary?.model,
       association: result.attached === true ? "linked" : result.attached === false ? "local" : "unknown",
-    });
+    }, scope, selectedProvider);
   } catch (error) {
     if (version === captureVersion && threadId === chat.value) status(feedback, errorText(error), "error");
   } finally {
@@ -948,8 +1222,9 @@ async function clipSelection() {
 async function storeExcerpt(event) {
   event.preventDefault();
   const excerpt = draftExcerpt;
-  const threadId = chat.value;
-  if (!excerpt || !threadId || chat.disabled || saving) return;
+  const threadId = chat.value, scope = connectorScope, selectedProvider = provider;
+  if (!excerpt || !threadId || chat.disabled || saving || !await verifyConnection()
+      || draftExcerpt !== excerpt || !activeSelection(threadId, scope, selectedProvider)) return;
   const destinationName = selectedChatName();
   saving = true;
   updateSave();
@@ -959,13 +1234,13 @@ async function storeExcerpt(event) {
       threadId, title: excerpt.title, url: excerpt.url, excerpt: excerpt.text, note: element("excerpt-note").value,
     });
     if (draftExcerpt === excerpt && chat.value === threadId) {
-      status("summary-action-status", msg(result.attached ? "excerptSavedTo" : "attachRetry", { chat: destinationName }), result.attached ? "success" : "error");
-      if (result.attached) closeExcerpt();
+      status("summary-action-status", msg(provider === "claude" ? "localSaved" : result.attached ? "excerptSavedTo" : "attachRetry", { chat: destinationName }), result.attached || provider === "claude" ? "success" : "error");
+      if (result.attached || provider === "claude") closeExcerpt();
     }
-    await updateSavedSource(threadId, {
+    if (connectorScope === scope && provider === selectedProvider) await updateSavedSource(threadId, {
       url: excerpt.url, title: excerpt.title, snapshotId: result.snapshotId, kind: "excerpt",
       association: result.attached === true ? "linked" : result.attached === false ? "local" : "unknown",
-    });
+    }, scope, selectedProvider);
   } catch (error) {
     if (draftExcerpt === excerpt && chat.value === threadId) status("summary-action-status", errorText(error), "error");
   } finally {
@@ -976,7 +1251,7 @@ async function storeExcerpt(event) {
 
 async function openSelectedChat() {
   const threadId = chat.value;
-  if (!threadId || chat.disabled || openingChat) return;
+  if (!threadId || chat.disabled || openingChat || provider !== "codex" || !await verifyConnection()) return;
   openingChat = true;
   openChat.disabled = true;
   status("open-chat-status", "");
@@ -990,7 +1265,261 @@ async function openSelectedChat() {
   }
 }
 
+let documentGeneration = 0;
+let documentBusy = false;
+
+function activeSelection(thread, scope, selectedProvider) {
+  return connected && chat.value === thread && connectorScope === scope && provider === selectedProvider;
+}
+
+async function loadDocuments() {
+  const generation = ++documentGeneration;
+  const threadId = chat.value;
+  element("document-list").replaceChildren();
+  if (!threadId || !connected || !await verifyConnection()) {
+    status("document-status", msg("selectDestination"));
+    return;
+  }
+  const scope = connectorScope, selectedProvider = provider;
+  const active = () => generation === documentGeneration && activeSelection(threadId, scope, selectedProvider);
+  status("document-status", msg("documentLoading"));
+  try {
+    const rows = await readPages("listDocuments", { threadId }, "documents");
+    if (!active()) return;
+    const list = element("document-list");
+    for (const record of rows) {
+      const row = create("li");
+      const heading = create("strong", record.title);
+      const meta = create("p", record.kind.toUpperCase() + "  " + new Date(record.savedAt).toLocaleDateString());
+      meta.className = "source-site";
+      const details = create("details");
+      const summary = localizedText(create("summary"), "documentSummary");
+      const content = create("div");
+      content.className = "source-preview";
+      details.append(summary, content);
+      details.addEventListener("toggle", async () => {
+        if (!details.open || content.childElementCount) return;
+        const feedback = create("p");
+        localizedText(feedback, "previewLoading");
+        content.append(feedback);
+        try {
+          if (!await verifyConnection() || !active()) return;
+          const args = { threadId, documentId: record.id };
+          const entry = await host("readDocument", args);
+          if (!active()) return;
+          content.replaceChildren();
+          const overview = buildOverview({ blocks: entry.sections.flatMap(section => [
+            { kind: "heading", level: 2, text: section.label }, { kind: "text", text: section.text },
+          ]) });
+          const result = create("pre", entry.summary || overviewMarkdown(overview));
+          result.className = "source-preview-text";
+          const truncation = create("p");
+          truncation.className = "source-site";
+          truncation.hidden = !entry.truncated && !entry.summaryTruncated;
+          truncation.textContent = t("shortened", { label: t("documentSummary") });
+          const actions = create("div");
+          actions.className = "preview-actions";
+          const open = localizedText(create("button"), "openDocument");
+          const copy = localizedText(create("button"), "copySummary");
+          open.addEventListener("click", async () => {
+            if (active() && await verifyConnection()) {
+              try { await host("openDocument", args); }
+              catch { status("document-status", msg("documentFailed"), "error"); }
+            }
+          });
+          copy.addEventListener("click", () => navigator.clipboard.writeText(result.textContent));
+          actions.append(open, copy);
+          if (provider === "codex" && !entry.attached) {
+            const retry = localizedText(create("button"), "retryLink");
+            retry.addEventListener("click", async () => {
+              if (!active() || !await verifyConnection()) return;
+              try {
+                const linked = await host("retryDocumentLink", args);
+                status("document-status", msg(linked.attached ? "retryLinkDone" : "attachRetry"), linked.attached ? "success" : "error");
+                if (linked.attached) retry.remove();
+              } catch { status("document-status", msg("documentFailed"), "error"); }
+            });
+            actions.append(retry);
+          }
+          if (selectedProvider === "codex") {
+            const controls = create("div");
+            controls.className = "document-summary-controls preview-actions";
+            const model = create("select");
+            model.dataset.label = "model";
+            model.setAttribute("aria-label", t("model"));
+            const ai = localizedText(create("button"), "generate");
+            ai.addEventListener("click", async () => {
+              if (!active() || controls.dataset.busy === "true" || !canSummarize()) return;
+              controls.dataset.busy = "true";
+              updateDocumentSummaryControls(controls);
+              try {
+                if (!await verifyConnection() || !active() || !canSummarize() || !models.has(model.value)) return;
+                const config = summaryConfig(model.value);
+                const input = summaryInput(documentText(entry), config.language);
+                const response = await host("summarize", { ...config, scope, provider: selectedProvider, title: entry.title.slice(0, 500), body: input.body });
+                // Eligibility gates new model requests. A completed, verified
+                // result can still be stored in the same destination.
+                if (!active()) return;
+                const truncated = entry.truncated || input.truncated || response.inputTruncated;
+                await host("saveDocumentSummary", { ...args, scope, provider: selectedProvider, overview: response.overview, model: config.model,
+                  mode: config.mode, language: config.language, truncated });
+                if (active()) {
+                  result.textContent = overviewMarkdown(response.overview);
+                  truncation.hidden = !truncated;
+                  status("document-status", msg("documentSummarySaved"), "success");
+                }
+              } catch { if (active()) status("document-status", msg("documentFailed"), "error"); }
+              finally {
+                delete controls.dataset.busy;
+                updateDocumentSummaryControls(controls);
+              }
+            });
+            controls.append(model, ai);
+            updateDocumentSummaryControls(controls);
+            actions.append(controls);
+          }
+          content.append(result, truncation, actions);
+          const location = create("details");
+          location.append(localizedText(create("summary"), "previewSummary"));
+          const jump = create("select");
+          jump.setAttribute("aria-label", t("jumpSection"));
+          jump.append(placeholder("jumpSection"), ...entry.sections.map((section, index) => new Option(section.label, String(index))));
+          jump.value = "";
+          location.append(jump);
+          const labels = [];
+          jump.addEventListener("change", () => labels[Number(jump.value)]?.scrollIntoView({ block: "start" }));
+          for (const section of entry.sections) {
+            const label = create("strong", section.label);
+            labels.push(label);
+            const body = create("pre", section.text);
+            body.className = "source-preview-text";
+            if (entry.kind === "pdf" && entry.url && /^Page \d+$/.test(section.label)) {
+              const url = new URL(entry.url);
+              url.hash = "page=" + section.label.split(" ")[1];
+              const link = create("button", section.label);
+              link.className = "text-button";
+              link.addEventListener("click", async () => {
+                const [tab] = await chrome.tabs.query({ active: true, windowId: panelWindowId });
+                if (tab?.id) await chrome.tabs.update(tab.id, { url: url.href });
+              });
+              label.replaceChildren(link);
+            }
+            location.append(label, body);
+          }
+          content.append(location);
+        } catch {
+          content.replaceChildren(localizedText(feedback, "documentFailed"));
+        }
+      });
+      row.append(heading, meta, details);
+      list.append(row);
+    }
+    status("document-status", rows.length ? "" : msg("documentEmpty"));
+  } catch {
+    if (active()) status("document-status", msg("documentFailed"), "error");
+  }
+}
+
+async function importDocument(file, url = "") {
+  const threadId = chat.value, scope = connectorScope, selectedProvider = provider;
+  if (!file || documentBusy || !threadId || !await verifyConnection() || !activeSelection(threadId, scope, selectedProvider)) return;
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error();
+      url = parsed.href;
+    } catch {
+      status("document-status", msg("documentFailed"), "error");
+      return;
+    }
+  }
+  documentBusy = true;
+  status("document-status", msg("documentImporting"));
+  try {
+    const imported = await transferFile("documentBegin", { ...context(), threadId, url }, file, 50 * 1024 * 1024);
+    if (activeSelection(threadId, scope, selectedProvider)) {
+      await loadDocuments();
+      status("document-status", msg(provider === "codex" && !imported.attached ? "attachRetry" : "documentImported"), imported.attached || provider === "claude" ? "success" : "error");
+    }
+  } catch {
+    if (activeSelection(threadId, scope, selectedProvider)) status("document-status", msg("documentFailed"), "error");
+  } finally { documentBusy = false; }
+}
+
+async function importCaptions() {
+  const threadId = chat.value, scope = connectorScope, selectedProvider = provider;
+  if (!activeSelection(threadId, scope, selectedProvider)) return;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, windowId: panelWindowId });
+    if (!tab?.id || !/^https?:\/\//i.test(tab.url || "")) throw new Error();
+    const [reply] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: captureLoadedCaptions });
+    const data = reply?.result;
+    const [current] = await chrome.tabs.query({ active: true, windowId: panelWindowId });
+    if (!data || current?.id !== tab.id || pageIdentity(data.url) !== pageIdentity(tab.url)
+        || pageIdentity(current.url) !== pageIdentity(tab.url)) throw new Error();
+    if (!activeSelection(threadId, scope, selectedProvider)) return;
+    await importDocument(new File([data.text], (data.title || "Captions") + ".vtt", { type: "text/vtt" }), data.url);
+  } catch { status("document-status", msg("noCaptions"), "error"); }
+}
+
+async function backup(projectWide) {
+  const selected = chat.value, scope = connectorScope, selectedProvider = provider;
+  if (exporting || !selected || !await verifyConnection() || !activeSelection(selected, scope, selectedProvider)) return;
+  const threadIds = projectWide ? (projects.get(project.value) ?? []).map(item => item.id) : [selected];
+  exporting = true;
+  status("source-action-status", msg("exportingChat"));
+  try {
+    const result = await host("backupExport", { threadIds, name: projectWide ? project.selectedOptions[0].textContent : selectedChatName() });
+    if (activeSelection(selected, scope, selectedProvider)) {
+      exportResult = result;
+      revealButton.hidden = false;
+      status("source-action-status", msg("backupDone"), "success");
+    }
+  } catch { status("source-action-status", msg("exportFailed"), "error"); }
+  finally { exporting = false; }
+}
+
+async function restoreBackup(file) {
+  const threadId = chat.value, scope = connectorScope, selectedProvider = provider;
+  if (!file || exporting || !threadId || !await verifyConnection() || !activeSelection(threadId, scope, selectedProvider) || !confirm(t("backupConfirm"))) return;
+  exporting = true;
+  try {
+    await transferFile("backupImportBegin", { ...context(), threadId }, file, 100 * 1024 * 1024);
+    if (activeSelection(threadId, scope, selectedProvider)) {
+      await loadSources(true);
+      status("source-action-status", msg("importDone"), "success");
+    }
+  } catch { status("source-action-status", msg("documentFailed"), "error"); }
+  finally { exporting = false; }
+}
+
+async function createWorkspace() {
+  if (provider !== "claude" || !connected) return;
+  const projectName = prompt(t("workspaceProject"));
+  if (!projectName?.trim()) return;
+  const name = prompt(t("workspaceName"));
+  if (!name?.trim()) return;
+  try {
+    const row = await host("createWorkspace", { project: projectName.trim().slice(0, 500), name: name.trim().slice(0, 500) });
+    await chrome.storage.local.set({ claudelastProject: row.cwd, claudelastChat: row.id });
+    await loadChats();
+  } catch { status("chat-status", msg("connectorRequest"), "error"); }
+}
+
+function showDocuments() {
+  element("overview").hidden = true;
+  element("sources").hidden = true;
+  element("documents").hidden = false;
+  element("overview-tab").setAttribute("aria-pressed", "false");
+  element("sources-tab").setAttribute("aria-pressed", "false");
+  element("documents-tab").setAttribute("aria-pressed", "true");
+  loadDocuments();
+}
+
+
 function showSources(active) {
+  element("documents").hidden = true;
+  element("documents-tab").setAttribute("aria-pressed", "false");
   element("overview").hidden = active;
   element("sources").hidden = !active;
   element("overview-tab").setAttribute("aria-pressed", String(!active));
@@ -1015,6 +1544,40 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.interfaceLanguage) {
     language = normalizeLanguage(changes.interfaceLanguage.newValue);
     applyLanguage();
+  }
+  if (area !== "local") return;
+  if (changes.theme) document.documentElement.dataset.theme = changes.theme.newValue || "system";
+  if (changes.persistCache || changes.cacheReset) {
+    ++cacheEpoch;
+    cacheEnabled = changes.persistCache ? changes.persistCache.newValue !== false : cacheEnabled;
+    sourceCache.clear();
+    if (currentPage) { delete currentPage.summary; showOverview(currentPage); }
+  }
+  if (changes.provider || changes.storageRevision) {
+    provider = changes.provider ? (changes.provider.newValue === "claude" ? "claude" : "codex") : provider;
+    connectorScope = null;
+    connected = false;
+    updateSummaryControls();
+    sourceCache.clear();
+    sourceLoads.clear();
+    ++sourceVersion;
+    ++documentGeneration;
+    displayedSourceThread = "";
+    renderSources([]);
+    element("document-list").replaceChildren();
+    if (currentPage) { delete currentPage.summary; showOverview(currentPage); }
+    loadChats();
+  }
+  for (const [key, id] of [["summaryMode", "summary-mode"], ["summaryLanguage", "summary-language"], ["summaryInstruction", "summary-instruction"]]) {
+    if (changes[key]) element(id).value = changes[key].newValue;
+  }
+  element("summary-instruction").hidden = element("summary-mode").value !== "custom";
+  if (changes.summaryMode || changes.summaryLanguage || changes.summaryInstruction || changes.lastSummaryModel) {
+    if (changes.lastSummaryModel) {
+      modelSelect.value = models.has(changes.lastSummaryModel.newValue) ? changes.lastSummaryModel.newValue : "";
+      updateSummaryControls();
+    }
+    restoreSummary();
   }
 });
 element("capture").addEventListener("click", () => capture(undefined, { duringLoad: true }));
@@ -1058,24 +1621,29 @@ summaryView.addEventListener("click", () => {
 modelSelect.addEventListener("change", () => {
   chrome.storage.local.set({ lastSummaryModel: modelSelect.value }).catch(() => {});
   updateSummaryControls();
+  restoreSummary();
 });
 element("retry-models").addEventListener("click", loadModels);
 project.addEventListener("change", () => {
   toggleSearch(false, "");
-  chrome.storage.local.set({ lastProject: project.value, lastChat: "" }).catch(() => {});
+  const prefix = provider === "claude" ? "claude" : "";
+  chrome.storage.local.set({ [prefix + "lastProject"]: project.value, [prefix + "lastChat"]: "" }).catch(() => {});
   status("save-status", "");
   status("summary-action-status", "");
   if (!element("sources").hidden) loadSources();
+  if (!element("documents").hidden) loadDocuments();
 });
 chat.addEventListener("change", () => {
   const focusCompact = Boolean(chat.value) && document.activeElement === chat;
   if (chat.value) editingDestination = false;
-  chrome.storage.local.set({ lastProject: project.value, lastChat: chat.value }).catch(() => {});
+  const prefix = provider === "claude" ? "claude" : "";
+  chrome.storage.local.set({ [prefix + "lastProject"]: project.value, [prefix + "lastChat"]: chat.value }).catch(() => {});
   status("save-status", "");
   status("summary-action-status", "");
   updateSave();
   if (focusCompact) element("change-destination").focus();
-  if (!element("sources").hidden) loadSources();
+  loadSources();
+  if (!element("documents").hidden) loadDocuments();
 });
 element("overview-tab").addEventListener("click", () => showSources(false));
 element("sources-tab").addEventListener("click", () => showSources(true));
@@ -1122,9 +1690,61 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     respond({ ok: true });
   }
 });
-const preferences = await chrome.storage.local.get("interfaceLanguage").catch(() => ({}));
+element("documents-tab").addEventListener("click", showDocuments);
+element("refresh-documents").addEventListener("click", loadDocuments);
+element("create-workspace").addEventListener("click", createWorkspace);
+element("document-file").addEventListener("change", async event => {
+  const [file] = event.target.files;
+  await importDocument(file, element("document-url").value.trim());
+  event.target.value = "";
+});
+element("import-transcript").addEventListener("click", importCaptions);
+element("backup-chat").addEventListener("click", () => backup(false));
+element("backup-project").addEventListener("click", () => backup(true));
+element("backup-file").addEventListener("change", async event => {
+  const [file] = event.target.files;
+  await restoreBackup(file);
+  event.target.value = "";
+});
+element("source-sort").addEventListener("change", applySourceFilter);
+element("expand-sections").addEventListener("click", () => element("sections").querySelectorAll("details").forEach(node => node.open = true));
+element("collapse-sections").addEventListener("click", () => element("sections").querySelectorAll("details").forEach(node => node.open = false));
+element("section-jump").addEventListener("change", event => {
+  const node = element("sections").querySelector('details[data-section="' + Number(event.target.value) + '"]');
+  if (node) { for (let parent = node; parent; parent = parent.parentElement) if (parent.tagName === "DETAILS") parent.open = true; node.scrollIntoView({ block: "start" }); }
+});
+for (const [key, id] of [["summaryMode", "summary-mode"], ["summaryLanguage", "summary-language"], ["summaryInstruction", "summary-instruction"]]) {
+  element(id).addEventListener("change", () => {
+    element("summary-instruction").hidden = element("summary-mode").value !== "custom";
+    chrome.storage.local.set({ [key]: element(id).value }).catch(() => {});
+    restoreSummary();
+  });
+}
+setInterval(async () => {
+  if (!connected || document.hidden || !await verifyConnection()) return;
+  if (element("sources").hidden || !chat.value || sourceLoads.has(chat.value)) return;
+  // Do not disturb an expanded preview or an actively focused source control.
+  if (sourceControlsActive()) return;
+  const scope = connectorScope, sourceProvider = provider, threadId = chat.value;
+  const cached = await cachedSources(threadId, scope, sourceProvider);
+  if (!activeSelection(threadId, scope, sourceProvider) || sourceControlsActive()) return;
+  if (!cached || Date.now() - cached.updatedAt >= 300_000 ||
+      JSON.stringify(displayedSources) !== JSON.stringify(cached.sources)) {
+    await loadSources(false, true, true);
+  }
+}, 60000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && connected) verifyConnection();
+});
+const preferences = await chrome.storage.local.get(null).catch(() => ({}));
 language = normalizeLanguage(preferences.interfaceLanguage);
+provider = preferences.provider === "claude" ? "claude" : "codex";
+cacheEnabled = preferences.persistCache !== false;
+element("summary-mode").value = ["quick", "deep", "technical", "study", "custom"].includes(preferences.summaryMode) ? preferences.summaryMode : "deep";
+element("summary-language").value = ["zh", "en", "original"].includes(preferences.summaryLanguage) ? preferences.summaryLanguage : language;
+element("summary-instruction").value = preferences.summaryInstruction || "";
+element("summary-instruction").hidden = element("summary-mode").value !== "custom";
+document.documentElement.dataset.theme = preferences.theme || "system";
 applyLanguage();
 capture();
 loadChats();
-loadModels();

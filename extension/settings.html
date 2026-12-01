@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pagefolio</title>
+  <title>Pagefolio Settings</title>
   <link rel="stylesheet" href="settings.css">
   <script type="module" src="settings.js"></script>
 </head>
@@ -12,30 +12,49 @@
     <header class="settings-header">
       <img src="icons/48.png" width="40" height="40" alt="">
       <div><p>Pagefolio</p><h1 data-text="settings">设置</h1></div>
+      <span class="version">1.0.0</span>
     </header>
-
-    <section aria-labelledby="preferences">
-      <h2 id="preferences" data-text="preferences">偏好设置</h2>
-      <div class="setting-row">
-        <div>
-          <label for="interface-language" data-text="language">界面语言</label>
-          <p id="language-hint" data-text="languageHint">同时用于新生成的 AI 摘要。</p>
-        </div>
-        <select id="interface-language" aria-describedby="language-hint" disabled>
-          <option value="zh" lang="zh-CN">简体中文</option>
-          <option value="en" lang="en">English</option>
-        </select>
+    <div class="settings-layout">
+      <nav aria-label="Settings">
+        <a href="#general" data-text="general">常规</a>
+        <a href="#appearance" data-text="appearance">外观</a>
+        <a href="#ai" data-text="aiSettings">AI</a>
+        <a href="#connections" data-text="integration">连接</a>
+        <a href="#data" data-text="dataSettings">数据</a>
+      </nav>
+      <div class="settings-content">
+        <section id="general">
+          <h2 data-text="general">常规</h2>
+          <div class="setting-row"><div><label for="interface-language" data-text="language">界面语言</label><p data-text="languageHint">用于 Pagefolio 界面。</p></div>
+            <select id="interface-language" data-preference="interfaceLanguage"><option value="zh">简体中文</option><option value="en">English</option></select>
+          </div>
+        </section>
+        <section id="appearance">
+          <h2 data-text="appearance">主题</h2>
+          <div class="setting-row"><label for="theme" data-text="theme">主题</label><select id="theme" data-preference="theme"><option value="system" data-text="themeSystem">跟随系统</option><option value="light" data-text="themeLight">浅色</option><option value="dark" data-text="themeDark">深色</option></select></div>
+        </section>
+        <section id="ai">
+          <h2 data-text="aiSettings">AI</h2>
+          <div class="setting-row"><div><label for="default-model" data-text="model">默认模型</label><p id="model-capability-warning" role="status" hidden data-text="summaryAccountUnavailable"></p></div><select id="default-model" data-preference="lastSummaryModel"><option value="" data-text="chooseModel">选择模型</option></select></div>
+          <div class="setting-row"><label for="summary-language" data-text="summaryLanguage">摘要语言</label><select id="summary-language" data-preference="summaryLanguage"><option value="zh">简体中文</option><option value="en">English</option><option value="original" data-text="originalLanguage">跟随原文</option></select></div>
+          <div class="setting-row"><label for="summary-mode" data-text="summaryMode">摘要模式</label><select id="summary-mode" data-preference="summaryMode"><option value="quick" data-text="modeQuick">快速阅读</option><option value="deep" data-text="modeDeep">深度阅读</option><option value="technical" data-text="modeTechnical">技术文档</option><option value="study" data-text="modeStudy">学习笔记</option><option value="custom" data-text="modeCustom">自定义</option></select></div>
+          <div class="setting-row stack" id="instruction-row" hidden><label for="summary-instruction" data-text="customInstruction">输入摘要偏好</label><textarea id="summary-instruction" rows="4" maxlength="2000" data-preference="summaryInstruction"></textarea></div>
+        </section>
+        <section id="connections">
+          <h2 data-text="integration">连接</h2>
+          <div class="setting-row"><label for="provider" data-text="provider">连接器</label><select id="provider" data-preference="provider"><option value="codex">Codex</option><option value="claude" data-text="claudeLocal">Claude 本地资料区</option></select></div>
+          <div class="setting-row"><span data-text="connectorVersion">连接器版本</span><span class="connection-detail" id="connector-version" role="status">…</span></div>
+          <p class="details" id="claude-hint" hidden data-text="claudeHint">在 Claude Desktop 安装 Pagefolio MCP 后即可读取资料。</p>
+        </section>
+        <section id="data">
+          <h2 data-text="dataSettings">数据</h2>
+          <div class="setting-row"><div><label for="persist-cache" data-text="persistCache">持久化缓存</label><p data-text="cacheHint">只缓存摘要和来源索引。</p></div><input type="checkbox" id="persist-cache" data-preference="persistCache" checked></div>
+          <div class="setting-row"><span data-text="clearCache">清除缓存</span><button id="clear-cache" type="button" data-text="clearCache">清除缓存</button></div>
+          <div class="setting-row stack"><label for="storage-path" data-text="storageLocation">存储位置</label><p id="storage-path" class="connection-detail"></p><p data-text="storageHint">新的归档使用所选文件夹，旧资料保持原位。</p><button id="choose-storage" type="button" data-text="chooseStorage">选择文件夹</button></div>
+        </section>
+        <p id="settings-status" class="settings-status" role="status"></p>
       </div>
-      <p id="settings-status" class="settings-status" role="status"></p>
-    </section>
-
-    <section aria-labelledby="integration">
-      <h2 id="integration" data-text="integration">连接</h2>
-      <div class="setting-row">
-        <strong>Codex</strong>
-        <span class="connection-detail" data-text="codexConnection">本地连接器</span>
-      </div>
-    </section>
+    </div>
   </main>
 </body>
 </html>

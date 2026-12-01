@@ -33,10 +33,11 @@ function indentCode(text) {
 }
 
 export function toDocument(page) {
-  return page.blocks.map(({ kind, level, text }) => {
+  return page.blocks.map(({ kind, level, text, tableHeader }) => {
     if (kind === "heading") return "#".repeat(level) + " " + text;
     if (kind === "list") return "- " + text;
     if (kind === "code") return indentCode(text);
+    if (tableHeader) return "Table columns: " + text;
     return text;
   }).join("\n\n");
 }

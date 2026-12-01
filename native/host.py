@@ -1,12 +1,14 @@
 #!/usr/bin/python3 -I
 """Pagefolio's Chrome Native Messaging host for macOS."""
 
+import base64
 import hashlib
 import html
 import json
 import os
 import re
 import selectors
+import shutil
 import stat
 import struct
 import subprocess
@@ -14,14 +16,18 @@ import sys
 import tempfile
 import time
 import zipfile
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+VERSION = "1.0.0"
+_provider = "codex"
 CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 LIBRARY = Path.home() / "Documents" / "Pagefolio Sources"
 EXPORTS = Path.home() / "Documents" / "Pagefolio Exports"
+CONFIG = Path.home() / "Library" / "Application Support" / "Pagefolio" / "storage.json"
 EXPORT_NAME = re.compile(r"pagefolio-[0-9a-f]{8}-[0-9]{8}-[A-Za-z0-9_-]+\.zip")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 MAX_FRAME = 1_000_000
@@ -109,32 +115,37 @@ def web_url(value):
 
 
 @contextmanager
-def app_server():
+def app_server(summary=False, cwd=None, disabled_servers=()):
     if not CODEX.is_file():
         raise RequestError("找不到 ChatGPT 桌面应用内的 Codex。请确认应用位于 /Applications。")
 
-    with subprocess.Popen([str(CODEX), "app-server", "--listen", "stdio://"],
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+    command = [str(CODEX), "app-server", "--listen", "stdio://"]
+    if summary:
+        for feature in ("shell_tool", "unified_exec", "apps", "plugins", "memories", "hooks",
+                        "multi_agent", "multi_agent_v2", "request_permissions_tool"):
+            command.extend(["--disable", feature])
+        command.extend(["-c", 'model_provider="openai"',
+                        "-c", 'web_search="disabled"', "-c", "skills.bundled.enabled=false",
+                        "-c", "skills.include_instructions=false"])
+        for server in disabled_servers:
+            command.extend(["-c", "mcp_servers." + server + ".enabled=false"])
+    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as process:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
             buffer = b""
+            events = []
 
             def send(message):
                 process.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
                 process.stdin.flush()
 
-            def receive(request_id):
+            def next_message(deadline):
                 nonlocal buffer
-                deadline = time.monotonic() + 12
                 while time.monotonic() < deadline:
                     if b"\n" in buffer:
                         line, buffer = buffer.split(b"\n", 1)
-                        reply = json.loads(line)
-                        if reply.get("id") == request_id:
-                            if "error" in reply:
-                                raise RpcError(reply["error"])
-                            return reply["result"]
-                        continue
+                        return json.loads(line)
                     if not selector.select(max(0, deadline - time.monotonic())):
                         break
                     chunk = os.read(process.stdout.fileno(), 65536)
@@ -145,6 +156,25 @@ def app_server():
                         break
                 raise RequestError("读取本地 Codex 超时，请重试。")
 
+            def receive(request_id):
+                deadline = time.monotonic() + 20
+                while True:
+                    reply = next_message(deadline)
+                    if reply.get("id") == request_id and "method" not in reply:
+                        if "error" in reply:
+                            raise RpcError(reply["error"])
+                        return reply["result"]
+                    if summary and "method" in reply:
+                        if "id" in reply:
+                            raise RequestError("摘要请求意外需要外部操作。")
+                        if reply["method"] == "account/updated":
+                            if (reply.get("params") or {}).get("reason") != "workspaceRoutingReady":
+                                raise RequestError("登录账号已切换，请刷新连接。")
+                        elif reply["method"] in ("item/completed", "turn/completed"):
+                            events.append(reply)
+                            if len(events) > 2000:
+                                raise RequestError("摘要返回事件过多。")
+
             request_id = 0
 
             def request(method, params):
@@ -153,9 +183,41 @@ def app_server():
                 send({"id": request_id, "method": method, "params": params})
                 return receive(request_id)
 
+            def wait_turn(thread_id, turn_id):
+                deadline = time.monotonic() + 120
+                text = ""
+                while True:
+                    reply = events.pop(0) if events else next_message(deadline)
+                    if "id" in reply and "method" in reply:
+                        raise RequestError("摘要请求意外需要外部操作。")
+                    method = reply.get("method")
+                    params = reply.get("params") or {}
+                    if method == "account/updated":
+                        if params.get("reason") != "workspaceRoutingReady":
+                            raise RequestError("登录账号已切换，请刷新连接。")
+                        continue
+                    if params.get("threadId") != thread_id:
+                        continue
+                    if method == "item/completed" and params.get("turnId") == turn_id:
+                        item = params.get("item") or {}
+                        if item.get("type") == "agentMessage" and isinstance(item.get("text"), str):
+                            text = item["text"]
+                    if method == "turn/completed":
+                        turn = params.get("turn") or {}
+                        if turn.get("id") != turn_id:
+                            continue
+                        if turn.get("status") != "completed":
+                            raise RequestError("所选模型未能完成总结。")
+                        if not text:
+                            text = next((item["text"] for item in reversed(turn.get("items", []))
+                                         if item.get("type") == "agentMessage" and isinstance(item.get("text"), str)), "")
+                        return text
+
+            request.wait_turn = wait_turn
             try:
                 request("initialize", {
-                    "clientInfo": {"name": "pagefolio", "title": "Pagefolio", "version": "0.12.2"}
+                    "clientInfo": {"name": "pagefolio", "title": "Pagefolio", "version": VERSION},
+                    "capabilities": {"experimentalApi": True}
                 })
                 send({"method": "initialized"})
                 yield request
@@ -163,10 +225,88 @@ def app_server():
                 if process.poll() is None:
                     process.kill()
 
+_read_request = None
+_read_threads = set()
+
 
 def rpc(method, params):
+    if _read_request is not None:
+        return _read_request(method, params)
     with app_server() as request:
         return request(method, params)
+
+
+def codex_account_identity(account):
+    routing = account.get("workspaceRouting") or {}
+    identity = [account.get("userId"), routing.get("chatgptAccountId"), routing.get("backendOrigin")]
+    if all(isinstance(part, str) and part for part in identity):
+        return identity
+    return None
+
+
+def summary_eligible(account, identity):
+    return bool(identity and (account.get("account") or {}).get("type") == "chatgpt"
+                and UUID.fullmatch(identity[1]))
+
+
+def identity_scope(identity):
+    return hashlib.sha256(json.dumps(identity + [str(LIBRARY)]).encode()).hexdigest()
+
+
+def account_state():
+    if _provider == "claude":
+        return local_scope(), False
+    try:
+        account = rpc("account/read", {})
+        identity = codex_account_identity(account)
+        if identity:
+            return identity_scope(identity), summary_eligible(account, identity)
+    except (RequestError, OSError, ValueError, TypeError):
+        pass
+    try:
+        result = rpc("accountSession/list", {})
+        active = next((item for item in result.get("sessions", [])
+                       if item.get("isActive") and item.get("sessionId") == result.get("activeSessionId")), None)
+        if active and active.get("selectedWorkspaceAccountId") and active.get("sessionId"):
+            return identity_scope([active["sessionId"], active["selectedWorkspaceAccountId"]]), False
+    except (RequestError, OSError, ValueError, TypeError):
+        pass
+    return None, False
+
+
+def account_scope():
+    return account_state()[0]
+
+
+def capabilities():
+    scope, can_summarize = account_state()
+    return {"version": VERSION, "scope": scope, "summaryAvailable": can_summarize, "readSession": True,
+            "pdf": extractor_path().is_file(), "ocr": extractor_path().is_file(),
+            "libraryPath": str(LIBRARY), "exportsPath": str(EXPORTS),
+            "claude": True, "removeAttachment": True, "documentLink": True}
+
+
+def check_scope(expected):
+    if not isinstance(expected, str) or not expected or account_scope() != expected:
+        raise RequestError("登录账号已切换，请刷新连接。")
+
+
+def verify_thread(thread):
+    thread = thread_id(thread)
+    if _read_request is not None and thread in _read_threads:
+        return thread
+    seen = set()
+    cursor = None
+    while True:
+        page = list_chat_page("", cursor)
+        if _read_request is not None:
+            _read_threads.update(item["id"] for item in page["threads"])
+        if any(item["id"] == thread for item in page["threads"]):
+            return thread
+        cursor = page.get("nextCursor")
+        if not cursor or cursor in seen or len(seen) >= 5000:
+            raise RequestError("当前账号找不到该聊天。")
+        seen.add(cursor)
 
 
 def list_chat_page(search, cursor=None):
@@ -190,7 +330,11 @@ def list_chat_page(search, cursor=None):
 
 
 def directory(thread):
-    return LIBRARY / thread_id(thread)
+    base = local_root() if _provider == "claude" else LIBRARY
+    folder = base / thread_id(thread)
+    if LIBRARY.is_symlink() or base.is_symlink() or folder.is_symlink():
+        raise RequestError("资料目录无效。")
+    return folder
 
 
 def open_archive(file, binary=False):
@@ -212,7 +356,7 @@ def read_source(file):
     if not isinstance(entry, dict):
         raise ValueError("Invalid archive metadata")
     return {key: entry[key] for key in ("title", "url", "savedAt", "truncated", "summaryModel",
-                                         "summaryTruncated", "summaryDigest", "kind", "savedAs") if key in entry} | {
+                                         "summaryTruncated", "summaryDigest", "kind", "savedAs", "summaryMode", "summaryLanguage", "note", "favorite") if key in entry} | {
         "snapshotId": file.name, "path": str(file),
     }
 
@@ -240,7 +384,7 @@ def read_snapshot(thread, snapshot_id):
             if marker is None:
                 raise RequestError("未找到已保存的摘要。")
             summary = prefix[marker.end():].partition("\n\n[抓取的网页正文]\n")[0].strip()
-        return {"kind": "page", "text": summary, "model": entry.get("summaryModel"), "path": str(file)}
+        return {"kind": "page", "text": summary, "note": entry.get("note", ""), "model": entry.get("summaryModel"), "path": str(file)}
 
 
 def list_source_page(thread, cursor=None, limit=60):
@@ -392,27 +536,34 @@ def list_provided_source_page(thread, cursor=None, request=None):
 
 
 def list_provided_source_batch(thread, cursor=None):
+    global _read_request
+    if _read_request is None:
+        with app_server() as api:
+            _read_request = api
+            try:
+                return list_provided_source_batch(thread, cursor)
+            finally:
+                _read_request = None
     # Reuse the same App Server connection for a group of history pages.
     sources = []
     used_bytes = 0
     cursors = {cursor}
     stop_after = time.monotonic() + 6
-    with app_server() as request:
-        for _ in range(16):
-            page = list_provided_source_page(thread, cursor, request)
-            cost = len(json.dumps(page["sources"], ensure_ascii=False).encode("utf-8"))
-            if sources and used_bytes + cost > MAX_FRAME // 2:
-                break
-            sources.extend(page["sources"])
-            used_bytes += cost
-            cursor = page["nextCursor"]
-            if not cursor:
-                break
-            if cursor in cursors:
-                raise RequestError("来源分页失败。")
-            cursors.add(cursor)
-            if time.monotonic() >= stop_after:
-                break
+    for _ in range(16):
+        page = list_provided_source_page(thread, cursor, rpc)
+        cost = len(json.dumps(page["sources"], ensure_ascii=False).encode("utf-8"))
+        if sources and used_bytes + cost > MAX_FRAME // 2:
+            break
+        sources.extend(page["sources"])
+        used_bytes += cost
+        cursor = page["nextCursor"]
+        if not cursor:
+            break
+        if cursor in cursors:
+            raise RequestError("来源分页失败。")
+        cursors.add(cursor)
+        if time.monotonic() >= stop_after:
+            break
     return {"sources": sources, "nextCursor": cursor}
 
 
@@ -449,15 +600,27 @@ def verify_summary_model(model):
 def summarize(request):
     if not CODEX.is_file():
         raise RequestError("找不到本机 Codex。")
-    model = verify_summary_model(request.get("model"))
     title = string(request.get("title", ""), "页面标题", 500, allow_empty=True)
     body = string(request.get("body"), "网页正文", 150_000)
-    output_language = "English" if request.get("language") == "en" else "Simplified Chinese"
+    output_language = {"en": "English", "original": "the predominant language of the supplied source"}.get(
+        request.get("language"), "Simplified Chinese")
+    mode = request.get("mode", "deep")
+    modes = {
+        "quick": "Prioritize the central claims and conclusions; use brief sections.",
+        "deep": "Use detailed thematic sections, evidence, and exact supporting quotes.",
+        "technical": "Prioritize technical concepts, API usage, code behavior, and source-supported limitations.",
+        "study": "Organize concepts, definitions, and review questions grounded in the source.",
+        "custom": "Follow the user-provided summary preference below within the summary schema.",
+    }
+    if mode not in modes:
+        raise RequestError("摘要模式无效。")
+    preference = string(request.get("instruction", ""), "摘要指令", 2000, allow_empty=True) if mode == "custom" else ""
+    mode_prompt = modes[mode] + (" User summary preference: " + json.dumps(preference, ensure_ascii=False) if preference else "")
     limited = len(body) > SUMMARY_LIMIT
     if limited:
         body = body[:40_000] + "\n\n[正文中间部分因长度省略]\n\n" + body[-20_000:]
     prompt = (
-        f"Generate a faithful overview of the supplied page in {output_language}. "
+        f"Generate a faithful overview of the supplied page in {output_language}. {mode_prompt} "
         "Use one or two short lead sentences, then three to six thematic sections with "
         "short evidence-based bullet points. Set level to 2 for themes and 3 for optional subtopics. "
         "Each point has text and a short, exact quote copied from one paragraph in the supplied material. "
@@ -468,31 +631,62 @@ def summarize(request):
         + json.dumps({"title": title, "body": body}, ensure_ascii=False)
     )
 
+    global _read_request
+    configuration = rpc("config/read", {"includeLayers": False})
+    servers = configuration.get("config", {}).get("mcp_servers", {})
+    if not isinstance(servers, dict) or len(servers) > 200 or any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", name) for name in servers):
+        raise RequestError("摘要配置无法隔离。")
+    disabled_servers = tuple(servers)
+    del configuration, servers
     with tempfile.TemporaryDirectory(prefix="pagefolio-summary-") as folder:
-        schema = Path(folder) / "schema.json"
-        output = Path(folder) / "summary.json"
-        schema.write_text(json.dumps(SUMMARY_SCHEMA), encoding="utf-8")
-        command = [
-            str(CODEX), "-a", "never", "exec", "--ignore-user-config", "--ephemeral",
-            "--sandbox", "read-only", "--skip-git-repo-check", "-C", folder, "-m", model,
-        ]
-        for feature in ("shell_tool", "unified_exec", "apps", "plugins", "memories", "hooks",
-                        "multi_agent", "multi_agent_v2", "request_permissions_tool"):
-            command.extend(["--disable", feature])
-        command.extend([
-            "-c", 'model_provider="openai"', "-c", 'web_search="disabled"', "-c", "skills.bundled.enabled=false",
-            "-c", "skills.include_instructions=false", "--output-schema", str(schema),
-            "-o", str(output), "-",
-        ])
-        try:
-            result = subprocess.run(command, input=prompt, encoding="utf-8", capture_output=True, timeout=100)
-        except subprocess.TimeoutExpired as exc:
-            raise RequestError("模型总结超时。可以重试或继续阅读本地摘录。") from exc
-        if result.returncode != 0 or not output.is_file():
-            raise RequestError("所选模型未能完成总结。请检查 Codex 登录状态、额度或网络。")
+        with app_server(summary=True, cwd=folder, disabled_servers=disabled_servers) as api:
+            previous = _read_request
+            _read_request = api
+            try:
+                # The same authenticated process verifies the scope, starts the
+                # ephemeral thread and sends the source text. Never launch a
+                # second CLI process that could select another logged-in account.
+                def verified_identity():
+                    account = api("account/read", {})
+                    identity = codex_account_identity(account)
+                    if not summary_eligible(account, identity) or identity_scope(identity) != request.get("scope"):
+                        raise RequestError("无法验证摘要使用的 Codex 登录账号，请刷新连接。")
+                    return identity
+
+                identity = verified_identity()
+                model = verify_summary_model(request.get("model"))
+                thread = api("thread/start", {
+                    "cwd": folder, "model": model, "modelProvider": "openai",
+                    "ephemeral": True, "approvalPolicy": "never", "sandbox": "read-only",
+                    "environments": [], "dynamicTools": [],
+                    "developerInstructions": "Summarize supplied source data only. No tools or external data access.",
+                    "config": {"forced_login_method": "chatgpt", "forced_chatgpt_workspace_id": identity[1],
+                               "mcp_servers": {name: {"enabled": False} for name in disabled_servers}, "web_search": "disabled",
+                               "skills": {"bundled": {"enabled": False}, "include_instructions": False}},
+                })["thread"]
+                if thread.get("ephemeral") is not True:
+                    raise RequestError("无法启动临时摘要会话。")
+                thread_id = thread["id"]
+                inventory = api("mcpServerStatus/list", {"threadId": thread_id, "detail": "toolsAndAuthOnly", "limit": 100})
+                if inventory.get("nextCursor") or any(
+                    server.get("name") not in disabled_servers or server.get("runtimeStatus") != "disabled"
+                    or server.get("tools") or server.get("resources") or server.get("resourceTemplates")
+                    for server in inventory.get("data", [])
+                ):
+                    raise RequestError("摘要会话仍有外部连接，请检查本地配置。")
+                if verified_identity() != identity:
+                    raise RequestError("登录账号已切换，请刷新连接。")
+                turn = api("turn/start", {"threadId": thread_id, "environments": [],
+                            "approvalPolicy": "never", "input": [{"type": "text", "text": prompt}],
+                            "outputSchema": SUMMARY_SCHEMA})["turn"]
+                output_text = api.wait_turn(thread_id, turn["id"])
+                if verified_identity() != identity:
+                    raise RequestError("登录账号已切换，请刷新连接。")
+            finally:
+                _read_request = previous
 
         try:
-            response = json.loads(output.read_text(encoding="utf-8"))
+            response = json.loads(output_text)
             sections = []
             for section in response["sections"][:18]:
                 points = section["points"][:3]
@@ -543,6 +737,14 @@ def write_snapshot(folder, destination, entry, text, replace=False):
                 os.link(path, destination)
             except FileExistsError:
                 if replace and read_source(destination).get("summaryDigest") != entry.get("summaryDigest"):
+                    existing = read_source(destination)
+                    preserved = {key: existing[key] for key in ("favorite", "note") if key in existing and key not in entry}
+                    if preserved:
+                        entry.update(preserved)
+                        with path.open("w", encoding="utf-8") as updated:
+                            updated.write(json.dumps(entry, ensure_ascii=False) + "\n\n" + text)
+                            updated.flush()
+                            os.fsync(updated.fileno())
                     path.replace(destination)
                     return {"existed": True, "updated": True}
                 return {"existed": True}
@@ -552,6 +754,9 @@ def write_snapshot(folder, destination, entry, text, replace=False):
 
 
 def attach_snapshot(thread, record, destination, result):
+    if _provider == "claude":
+        result["attached"] = False
+        return
     try:
         rpc("thread/attachment/add", {
             "threadId": thread_id(thread),
@@ -586,9 +791,11 @@ def save_source(request):
     if request.get("linksTruncated") is True:
         entry["linksTruncated"] = True
     if model:
+        entry["summaryMode"] = string(request.get("summaryMode", "deep"), "摘要模式", 32)
+        entry["summaryLanguage"] = string(request.get("summaryLanguage", "zh"), "摘要语言", 32)
         entry["summaryModel"] = model
         entry["summaryTruncated"] = request.get("summaryTruncated") is True
-    summary_data = json.dumps([model, summary, entry.get("summaryTruncated"), saved_as], ensure_ascii=False)
+    summary_data = json.dumps([model, summary, entry.get("summaryTruncated"), saved_as, entry.get("summaryMode"), entry.get("summaryLanguage")], ensure_ascii=False)
     entry["summaryDigest"] = hashlib.sha256(summary_data.encode("utf-8")).hexdigest()
     label = f"AI 总览（{model}）" if model else "网页总览"
     text = f"{title}\n原始地址：{url}\n"
@@ -716,6 +923,8 @@ def export_markdown(entry, content, url):
             lines.extend(["## 摘要", "\n".join(rows)])
         if entry.get("truncated") or entry.get("summaryTruncated"):
             lines.append("部分内容在保存或生成摘要时已截断。")
+        if isinstance(entry.get("note"), str) and entry["note"]:
+            lines.extend(["## 备注", fenced_text(entry["note"])])
         body_marker = "\n\n[抓取的网页正文]\n"
         if isinstance(entry.get("summary"), str):
             body_marker = "\n" + entry["summary"] + body_marker
@@ -813,11 +1022,748 @@ def reveal_export(name):
     subprocess.run(["/usr/bin/open", "-R", str(file)], check=True, capture_output=True, timeout=6)
 
 
+def extractor_path():
+    return Path(__file__).resolve().with_name("extractor")
+
+
+def load_storage():
+    global LIBRARY, EXPORTS
+    LIBRARY = Path.home() / "Documents" / "Pagefolio Sources"
+    EXPORTS = Path.home() / "Documents" / "Pagefolio Exports"
+    if CONFIG.exists():
+        try:
+            with open_archive(CONFIG) as stream:
+                settings = json.loads(stream.read(16_000))
+            parent = Path(settings["parent"])
+            if parent.is_absolute() and parent.is_dir() and not parent.is_symlink():
+                LIBRARY = parent / "Pagefolio Sources"
+                EXPORTS = parent / "Pagefolio Exports"
+        except (OSError, ValueError, KeyError, TypeError, RequestError):
+            pass
+
+
+def choose_storage():
+    global LIBRARY, EXPORTS
+    response = subprocess.run(["/usr/bin/osascript", "-e",
+                               'POSIX path of (choose folder with prompt "Choose Pagefolio storage folder")'],
+                              check=True, timeout=120, capture_output=True, text=True)
+    parent = Path(response.stdout.strip())
+    if not parent.is_absolute() or not parent.is_dir() or parent.is_symlink():
+        raise RequestError("资料目录无效。")
+    safe_directory(parent / "Pagefolio Sources")
+    safe_directory(parent / "Pagefolio Exports")
+    atomic_json(CONFIG, {"parent": str(parent)})
+    LIBRARY = parent / "Pagefolio Sources"
+    EXPORTS = parent / "Pagefolio Exports"
+    return {"libraryPath": str(LIBRARY), "exportsPath": str(EXPORTS)}
+
+
+def local_root():
+    if LIBRARY.is_symlink():
+        raise RequestError("资料目录无效。")
+    return LIBRARY / "Claude"
+
+
+def safe_directory(path):
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.is_symlink() or not path.is_dir():
+        raise RequestError("资料目录无效。")
+    return path
+
+
+def atomic_bytes(destination, data):
+    safe_directory(destination.parent)
+    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+            file.close()
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def atomic_json(destination, data):
+    atomic_bytes(destination, json.dumps(data, ensure_ascii=False).encode("utf-8") + b"\n")
+
+
+def local_scope():
+    return hashlib.sha256(("claude:" + str(LIBRARY)).encode()).hexdigest()
+
+
+def local_chats(search=""):
+    root = safe_directory(local_root())
+    chats = []
+    for folder in root.iterdir():
+        if not UUID.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
+            continue
+        try:
+            with open_archive(folder / "workspace.json") as stream:
+                item = json.loads(stream.read(16_000))
+            name = string(item["name"], "聊天名称", 500)
+            project = string(item["project"], "项目名称", 500)
+            if search.casefold() not in name.casefold():
+                continue
+            chats.append({"id": folder.name, "name": name, "cwd": "Claude/" + project})
+        except (OSError, ValueError, KeyError, RequestError):
+            continue
+    return sorted(chats, key=lambda item: (item["cwd"], item["name"], item["id"]))
+
+
+def create_workspace(request):
+    project = string(request.get("project"), "项目名称", 500).strip()
+    name = string(request.get("name"), "聊天名称", 500).strip()
+    identifier = str(uuid.uuid4())
+    folder = safe_directory(safe_directory(local_root()) / identifier)
+    atomic_json(folder / "workspace.json", {"project": project, "name": name})
+    return {"id": identifier, "name": name, "cwd": "Claude/" + project}
+
+
+def require_destination(value):
+    thread = thread_id(value)
+    if _provider == "claude":
+        if not any(item["id"] == thread for item in local_chats()):
+            raise RequestError("本地资料工作区不存在。")
+        return thread
+    return verify_thread(thread)
+
+
+def configure_provider(request):
+    global _provider
+    provider = request.get("provider", "codex")
+    if provider not in ("codex", "claude"):
+        raise RequestError("连接器类型无效。")
+    _provider = provider
+
+
+def edit_source(request):
+    thread = require_destination(request.get("threadId"))
+    path = snapshot_file(thread, request.get("snapshotId"))
+    with open_archive(path, binary=True) as stream:
+        raw = stream.read(1_500_001)
+    if len(raw) > 1_500_000:
+        raise RequestError("资料文件过大。")
+    header, separator, body = raw.partition(b"\n")
+    entry = json.loads(header)
+    if not separator or not isinstance(entry, dict):
+        raise RequestError("资料文件无效。")
+    if isinstance(request.get("favorite"), bool):
+        entry["favorite"] = request["favorite"]
+    if "note" in request:
+        entry["note"] = string(request["note"], "备注", 2000, allow_empty=True)
+        if entry.get("kind") == "excerpt":
+            entry["summaryDigest"] = hashlib.sha256(entry["note"].encode()).hexdigest()
+            body = (f"{entry['title']}\n原始地址：{entry['url']}\n\n[划线摘录]\n{entry['excerpt']}\n"
+                    + (f"\n[备注]\n{entry['note']}\n" if entry["note"] else "")).encode()
+    atomic_bytes(path, json.dumps(entry, ensure_ascii=False).encode() + b"\n" + body)
+    return read_source(path)
+
+
+def unlink_source(request):
+    if _provider != "codex":
+        raise RequestError("本地资料无需 Chat 关联。")
+    thread = require_destination(request.get("threadId"))
+    path = snapshot_file(thread, request.get("snapshotId"))
+    source = read_source(path)
+    if source.get("kind") == "excerpt":
+        identity = path.stem
+    else:
+        identity = path.stem[4:]
+    rpc("thread/attachment/remove", {"threadId": thread, "attachmentType": WEB_SOURCE_TYPE, "identityKey": identity})
+    return {"removed": True}
+
+
+DOCUMENT_ID = re.compile(r"doc-[0-9a-f]{64}")
+DOCUMENT_TYPES = {".pdf": "pdf", ".png": "image", ".jpg": "image", ".jpeg": "image",
+                  ".webp": "image", ".tiff": "image", ".tif": "image", ".srt": "subtitle", ".vtt": "subtitle"}
+MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
+MAX_DOCUMENT_METADATA = 800_000
+MAX_BACKUP_BYTES = 100 * 1024 * 1024
+
+
+def document_path(thread, identifier):
+    if not isinstance(identifier, str) or not DOCUMENT_ID.fullmatch(identifier):
+        raise RequestError("本地资料 ID 无效。")
+    root = directory(thread) / "documents"
+    if root.is_symlink():
+        raise RequestError("本地资料目录无效。")
+    return root / identifier
+
+
+def document_metadata(folder):
+    if folder.is_symlink() or not folder.is_dir() or folder.parent.is_symlink():
+        raise RequestError("本地资料目录无效。")
+    with open_archive(folder / "material.json", binary=True) as stream:
+        raw = stream.read(MAX_DOCUMENT_METADATA + 1)
+    if len(raw) > MAX_DOCUMENT_METADATA:
+        raise RequestError("文档资料过大。")
+    result = json.loads(raw)
+    if not isinstance(result, dict) or result.get("id") != folder.name:
+        raise RequestError("本地资料无效。")
+    return validate_document_record(result)
+
+
+def validate_document_record(entry):
+    if not isinstance(entry, dict):
+        raise RequestError("本地资料无效。")
+    identifier = entry.get("id")
+    extension = entry.get("extension")
+    if not isinstance(identifier, str) or not DOCUMENT_ID.fullmatch(identifier) or not isinstance(extension, str) or extension not in DOCUMENT_TYPES:
+        raise RequestError("本地资料无效。")
+    if entry.get("kind") != DOCUMENT_TYPES[extension]:
+        raise RequestError("本地资料无效。")
+    sections = entry.get("sections")
+    if not isinstance(sections, list) or len(sections) > 1500:
+        raise RequestError("本地资料无效。")
+    cleaned = [{"label": string(section.get("label"), "文档位置", 200),
+                "text": string(section.get("text"), "文档正文", 150_000, allow_empty=True)}
+               for section in sections if isinstance(section, dict)]
+    if len(cleaned) != len(sections) or sum(len(item["text"]) for item in cleaned) > 120_000:
+        raise RequestError("本地资料无效。")
+    saved = entry.get("savedAt")
+    if not isinstance(saved, str) or len(saved) > 64:
+        saved = ""
+    result = {"id": identifier, "extension": extension, "kind": entry["kind"],
+              "title": string(entry.get("title"), "文档标题", 500), "sections": cleaned,
+              "url": web_url(entry["url"]) if entry.get("url") else None,
+              "savedAt": saved}
+    for key in ("truncated", "summaryTruncated", "attached"):
+        result[key] = entry.get(key) is True
+    for key, limit in (("summary", 60_000), ("summaryModel", 100), ("summaryMode", 32), ("summaryLanguage", 32)):
+        if isinstance(entry.get(key), str):
+            result[key] = string(entry[key], key, limit, allow_empty=True)
+    return result
+
+
+def write_document_metadata(folder, entry):
+    valid = validate_document_record(entry)
+    data = json.dumps(valid, ensure_ascii=False).encode("utf-8") + b"\n"
+    if len(data) > MAX_DOCUMENT_METADATA:
+        raise RequestError("文档资料过大。")
+    atomic_bytes(folder / "material.json", data)
+
+
+def list_documents(request):
+    thread = require_destination(request.get("threadId"))
+    folder = directory(thread) / "documents"
+    if not folder.exists():
+        return {"documents": [], "nextCursor": None}
+    if folder.is_symlink():
+        raise RequestError("本地资料目录无效。")
+    cursor = request.get("cursor")
+    if cursor is not None and (not isinstance(cursor, str) or not DOCUMENT_ID.fullmatch(cursor)):
+        raise RequestError("资料分页标记无效。")
+    rows = []
+    for path in sorted(folder.iterdir()):
+        if not DOCUMENT_ID.fullmatch(path.name) or (cursor and path.name <= cursor):
+            continue
+        try:
+            entry = document_metadata(path)
+            if len(rows) == 60:
+                return {"documents": rows, "nextCursor": rows[-1]["id"]}
+            rows.append({key: entry.get(key) for key in ("id", "title", "kind", "savedAt", "url", "truncated", "summaryModel", "attached", "summaryTruncated")})
+        except (OSError, ValueError, RequestError):
+            continue
+    return {"documents": rows, "nextCursor": None}
+
+
+def read_document(request):
+    thread = require_destination(request.get("threadId"))
+    return document_metadata(document_path(thread, request.get("documentId")))
+
+
+def open_document(request):
+    thread = require_destination(request.get("threadId"))
+    folder = document_path(thread, request.get("documentId"))
+    entry = document_metadata(folder)
+    extension = entry.get("extension")
+    if extension not in DOCUMENT_TYPES:
+        raise RequestError("资料格式无效。")
+    file = folder / ("original" + extension)
+    with open_archive(file, binary=True):
+        subprocess.run(["/usr/bin/open", str(file)], check=True, capture_output=True, timeout=10)
+    return None
+
+
+def save_document_summary(request):
+    thread = require_destination(request.get("threadId"))
+    folder = document_path(thread, request.get("documentId"))
+    entry = document_metadata(folder)
+    entry["summary"] = "\n".join(overview_lines(request.get("overview")))
+    entry["summaryModel"] = string(request.get("model"), "摘要模型", 100)
+    entry["summaryMode"] = string(request.get("mode", "deep"), "摘要模式", 32)
+    entry["summaryLanguage"] = string(request.get("language", "zh"), "摘要语言", 32)
+    entry["summaryTruncated"] = bool(entry.get("truncated") or request.get("truncated"))
+    write_document_metadata(folder, entry)
+    return {"id": entry["id"], "summaryTruncated": entry["summaryTruncated"]}
+
+
+def subtitle_sections(path):
+    text = path.read_text(encoding="utf-8-sig")
+    sections = []
+    remaining = 120_000
+    deadline = time.monotonic() + 8
+    for cue in re.split(r"\r?\n[ \t]*\r?\n", text):
+        if time.monotonic() > deadline:
+            raise RequestError("字幕解析超时。")
+        lines = cue.splitlines()
+        marker = next((i for i, line in enumerate(lines) if "-->" in line), None)
+        if marker is None or marker + 1 >= len(lines):
+            continue
+        if any(len(line) > 32768 for line in lines[marker:]):
+            raise RequestError("字幕包含过长的行。")
+        label = lines[marker].strip()[:200]
+        # A tag body cannot contain another opening delimiter. Each match or
+        # failed match consumes a distinct span, bounding the work per line.
+        content = "\n".join(re.sub(r"<[^<>]*>", "", line) for line in lines[marker + 1:]).strip()
+        if content and remaining:
+            part = content[:remaining]
+            sections.append({"label": label, "text": part})
+            remaining -= len(part)
+        if not remaining or len(sections) == 1500:
+            break
+    return {"sections": sections, "truncated": not remaining or len(sections) == 1500}
+
+
+def link_document(thread, folder, entry, scope):
+    if _provider != "codex":
+        entry["attached"] = False
+        return
+    check_scope(scope)
+    payload = {"title": entry["title"], "snapshotPath": str(folder / "material.json"), "materialKind": entry["kind"]}
+    if entry.get("url"):
+        payload["url"] = entry["url"]
+    try:
+        rpc("thread/attachment/add", {"threadId": thread, "attachmentType": "pagefolio_local_material",
+                                     "identityKey": entry["id"], "payload": payload})
+        entry["attached"] = True
+    except (OSError, ValueError, RequestError, subprocess.SubprocessError):
+        entry["attached"] = False
+    write_document_metadata(folder, entry)
+
+
+def retry_document(request):
+    thread = require_destination(request.get("threadId"))
+    folder = document_path(thread, request.get("documentId"))
+    entry = document_metadata(folder)
+    link_document(thread, folder, entry, request.get("scope"))
+    return {"attached": entry["attached"]}
+
+
+def process_document(request, file):
+    thread = require_destination(request.get("threadId"))
+    title = string(request.get("title"), "文件名称", 500)
+    extension = Path(title).suffix.lower()
+    kind = DOCUMENT_TYPES.get(extension)
+    if not kind:
+        raise RequestError("不支持该文件格式。")
+    url = web_url(request["url"]) if request.get("url") else None
+    if kind == "subtitle":
+        if file.stat().st_size > 5_000_000:
+            raise RequestError("字幕文件过大。")
+        result = subtitle_sections(file)
+    else:
+        executable = extractor_path()
+        if not executable.is_file() or executable.is_symlink():
+            raise RequestError("本地 PDF/OCR 解析器尚未安装。")
+        output = subprocess.run([str(executable), kind, str(file)], capture_output=True, timeout=90, check=True)
+        if len(output.stdout) > MAX_FRAME:
+            raise RequestError("文档内容超出大小上限。")
+        result = json.loads(output.stdout)
+    if not result.get("sections"):
+        raise RequestError("未找到可读取的文档内容。")
+    # Store only valid Unicode strings bounded for the native messaging response.
+    sections = []
+    remaining = 120_000
+    for section in result["sections"][:1500]:
+        text = string(section["text"], "文档文本", 150_000, allow_empty=True)
+        if not remaining:
+            result["truncated"] = True
+            break
+        kept = text[:remaining]
+        sections.append({"label": string(section["label"], "文档位置", 200), "text": kept})
+        remaining -= len(kept)
+        if len(kept) < len(text):
+            result["truncated"] = True
+    with file.open("rb") as stream:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(65_536), b""):
+            digest.update(chunk)
+    identifier = "doc-" + digest.hexdigest()
+    check_scope(request.get("scope"))
+    root = safe_directory(safe_directory(directory(thread)) / "documents")
+    folder = root / identifier
+    entry = {"id": identifier, "title": title, "kind": kind, "extension": extension, "url": url,
+             "savedAt": datetime.now(timezone.utc).isoformat(), "sections": sections, "truncated": bool(result.get("truncated")), "attached": False}
+    if folder.exists():
+        entry = document_metadata(folder)
+        if not entry.get("attached"):
+            link_document(thread, folder, entry, request.get("scope"))
+        return {key: entry.get(key) for key in ("id", "title", "kind", "attached", "sections", "truncated")}
+    if len(json.dumps(entry, ensure_ascii=False).encode()) + 1 > MAX_DOCUMENT_METADATA:
+        raise RequestError("文档内容超出大小上限。")
+    with tempfile.TemporaryDirectory(prefix=".document-", dir=root) as staging:
+        staging_path = Path(staging)
+        shutil.copyfile(file, staging_path / ("original" + extension))
+        write_document_metadata(staging_path, entry)
+        staging_path.rename(folder)
+    link_document(thread, folder, entry, request.get("scope"))
+    return {key: entry.get(key) for key in ("id", "title", "kind", "attached", "sections", "truncated")}
+
+
+def file_stream(stream, request, opening_bytes, maximum, callback):
+    # A selected local file is transferred as bounded chunks; paths never come from the page.
+    remaining = maximum
+    total_wire = maximum * 2 + 1_000_000 - opening_bytes
+    with tempfile.TemporaryDirectory(prefix="pagefolio-import-") as tmp:
+        file = Path(tmp) / "input"
+        with file.open("wb") as target:
+            while True:
+                frame, consumed = read_frame(stream, total_wire)
+                total_wire -= consumed
+                if frame is None:
+                    raise RequestError("文件传输中断。")
+                action = frame.get("action")
+                if action == "fileCommit":
+                    break
+                if action != "fileChunk" or not isinstance(frame.get("data"), str):
+                    raise RequestError("文件传输无效。")
+                data = base64.b64decode(frame["data"], validate=True)
+                remaining -= len(data)
+                if remaining < 0:
+                    raise RequestError("文件超出大小上限。")
+                target.write(data)
+        check_scope(request.get("scope"))
+        return callback(request, file)
+
+
+def write_response(sink, response):
+    encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")
+    if len(encoded) > MAX_FRAME:
+        encoded = json.dumps({"ok": False, "error": "本地返回结果太大。"}).encode("utf-8")
+    sink.write(struct.pack("=I", len(encoded)) + encoded)
+    sink.flush()
+
+
+def read_session(stream, sink, opening):
+    global _read_request
+    allowed = {"listChats", "listSources", "listNativeSources", "listProvidedSources", "listSummaryModels", "listDocuments", "listImportedLinks"}
+    with app_server() as api:
+        _read_request = api
+        _read_threads.clear()
+        try:
+            check_scope(opening.get("scope"))
+            write_response(sink, {"ok": True, "data": {"ready": True}})
+            for _ in range(5000):
+                request, _ = read_frame(stream)
+                if request is None or request.get("action") == "readSessionEnd":
+                    return
+                if request.get("action") not in allowed:
+                    raise RequestError("读取会话请求无效。")
+                # The connection is bound to the opening account and provider.
+                request["scope"] = opening.get("scope")
+                request["provider"] = "codex"
+                try:
+                    write_response(sink, {"ok": True, "data": dispatch(request)})
+                except (RequestError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                    write_response(sink, {"ok": False, "error": str(exc) if isinstance(exc, RequestError) else "读取资料失败。"})
+        finally:
+            _read_request = None
+            _read_threads.clear()
+
+
+def all_pages(loader):
+    seen = set()
+    cursor = None
+    while True:
+        page = loader(cursor)
+        for row in page.get("sources", []):
+            yield row
+        cursor = page.get("nextCursor")
+        if cursor is None:
+            break
+        if cursor in seen or len(seen) >= 5000:
+            raise RequestError("来源分页失败。")
+        seen.add(cursor)
+
+
+def imported_links(thread):
+    path = directory(thread) / "imported-links.json"
+    if not path.exists():
+        return []
+    with open_archive(path) as stream:
+        data = json.loads(stream.read(MAX_EXPORT_BYTES + 1))
+    return [{"url": url, "title": title} for url, title in collect_links(data).items()]
+
+
+def backup_export(request):
+    global _read_request
+    if _provider == "codex" and _read_request is None:
+        with app_server() as api:
+            _read_request = api
+            _read_threads.clear()
+            try:
+                check_scope(request.get("scope"))
+                return backup_export(request)
+            finally:
+                _read_request = None
+                _read_threads.clear()
+    threads = request.get("threadIds")
+    if not isinstance(threads, list) or not threads or len(threads) > 500 or len(set(threads)) != len(threads):
+        raise RequestError("导出聊天列表无效。")
+    threads = [require_destination(thread) for thread in threads]
+    name = string(request.get("name", ""), "导出名称", 500, allow_empty=True)
+    entries = []
+    total = 0
+    header = ["# Pagefolio backup", markdown_text(name), ""]
+    safe_directory(EXPORTS)
+    with tempfile.NamedTemporaryFile(prefix=".pagefolio-", suffix=".part", dir=EXPORTS, delete=False) as out:
+        temporary = Path(out.name)
+        suffix = temporary.name.removeprefix(".pagefolio-").removesuffix(".part")
+        final = EXPORTS / f"pagefolio-{threads[0][:8]}-{datetime.now().strftime('%Y%m%d')}-{suffix}.zip"
+        out.close()
+        try:
+            with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
+                def add(path, raw):
+                    nonlocal total
+                    total += len(raw)
+                    if total > MAX_BACKUP_BYTES or len(entries) >= 5000 or len(raw) > backup_member_limit(path.split("/", 2)[2]):
+                        raise RequestError("备份超过大小上限。")
+                    archive.writestr(path, raw)
+                    entries.append({"path": path, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
+
+                def read_bounded(file, limit):
+                    with open_archive(file, binary=True) as stream:
+                        raw = stream.read(limit + 1)
+                    if len(raw) > limit:
+                        raise RequestError("资料超过大小上限。")
+                    return raw
+
+                for thread in threads:
+                    root = directory(thread)
+                    prefix = "chats/" + thread + "/"
+                    header.extend(["", "## " + thread])
+                    for file in sorted(root.glob("*.txt")):
+                        if not SNAPSHOT_ID.fullmatch(file.name):
+                            continue
+                        raw = read_bounded(file, 1_500_000)
+                        metadata, separator, content = raw.partition(b"\n")
+                        if not separator:
+                            raise RequestError("快照格式无效。")
+                        entry = json.loads(metadata)
+                        doc, title = export_markdown(entry, content.decode("utf-8"), web_url(entry.get("url")))
+                        add(prefix + "snapshots/" + file.name, raw)
+                        markdown = prefix + "materials/" + file.stem + ".md"
+                        add(markdown, doc.encode())
+                        header.append(f"- [{markdown_text(title)}]({markdown})")
+                    docs = root / "documents"
+                    if docs.is_symlink():
+                        raise RequestError("资料目录无效。")
+                    if docs.is_dir():
+                        for folder in sorted(docs.iterdir()):
+                            if not DOCUMENT_ID.fullmatch(folder.name):
+                                continue
+                            entry = document_metadata(folder)
+                            extension = entry.get("extension")
+                            if extension not in DOCUMENT_TYPES:
+                                raise RequestError("文档格式无效。")
+                            path = prefix + "documents/" + folder.name + "/"
+                            add(path + "material.json", read_bounded(folder / "material.json", 1_000_000))
+                            add(path + "original" + extension, read_bounded(folder / ("original" + extension), MAX_DOCUMENT_BYTES))
+                            markdown = prefix + "materials/" + folder.name + ".md"
+                            content = "\n\n".join("## " + markdown_text(section["label"]) + "\n\n" + fenced_text(section["text"]) for section in entry["sections"])
+                            add(markdown, ("# " + markdown_text(entry["title"]) + "\n\n" + fenced_text(entry.get("summary", "")) + "\n\n" + content).encode())
+                            header.append(f"- [{markdown_text(entry['title'])}]({markdown})")
+                    links = imported_links(thread)
+                    if _provider == "codex":
+                        links.extend(all_pages(lambda cursor: list_native_source_page(thread, cursor, True)))
+                        links.extend(all_pages(lambda cursor: list_provided_source_batch(thread, cursor)))
+                    link_index = collect_links(links)
+                    add(prefix + "links.json", json.dumps([{"url": url, "title": title} for url, title in link_index.items()], ensure_ascii=False).encode())
+                    header.extend(f"- [{markdown_text(title or url)}]({markdown_destination(url)})" for url, title in link_index.items())
+                manifest = json.dumps({"format": "pagefolio-backup-v1", "threads": threads, "entries": entries}, ensure_ascii=False).encode()
+                readme = ("\n".join(header) + "\n").encode()
+                if len(manifest) > 2_000_000 or total + len(manifest) + len(readme) > MAX_BACKUP_BYTES:
+                    raise RequestError("备份超过大小上限。")
+                archive.writestr("manifest.json", manifest)
+                archive.writestr("README.md", readme)
+            if temporary.stat().st_size > MAX_BACKUP_BYTES:
+                raise RequestError("备份超过大小上限。")
+            check_scope(request.get("scope"))
+            os.link(temporary, final)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return {"name": final.name, "path": str(final), "entries": len(entries)}
+
+
+BACKUP_ENTRY = re.compile(r"chats/([0-9a-f-]{36})/(snapshots/(?:web|clip)-[0-9a-f]{32}\.txt|documents/doc-[0-9a-f]{64}/(?:material\.json|original\.[a-z]+)|materials/(?:web-[0-9a-f]{32}|clip-[0-9a-f]{32}|doc-[0-9a-f]{64})\.md|links\.json)")
+
+
+def validate_imported_snapshot(entry, name):
+    if not isinstance(entry, dict):
+        raise RequestError("快照格式无效。")
+    result = {"url": web_url(entry.get("url")), "title": string(entry.get("title", ""), "页面标题", 500, allow_empty=True),
+              "bodyFormat": "imported-text", "savedAt": ""}
+    saved_at = entry.get("savedAt")
+    if isinstance(saved_at, str) and saved_at and len(saved_at) <= 64:
+        try:
+            datetime.fromisoformat(saved_at.replace("Z", "+00:00"))
+            result["savedAt"] = saved_at
+        except ValueError:
+            pass
+    for key in ("truncated", "summaryTruncated", "linksTruncated", "favorite"):
+        result[key] = entry.get(key) is True
+    for key, limit in (("summary", 60_000), ("note", 2000), ("summaryDigest", 64),
+                       ("summaryModel", 100), ("summaryMode", 32), ("summaryLanguage", 32)):
+        if isinstance(entry.get(key), str):
+            result[key] = string(entry[key], key, limit, allow_empty=True)
+    if name.startswith("clip-"):
+        if entry.get("kind") != "excerpt":
+            raise RequestError("摘录格式无效。")
+        result["kind"] = "excerpt"
+        result["excerpt"] = string(entry.get("excerpt"), "选段", 12_000)
+    elif entry.get("kind") == "excerpt":
+        raise RequestError("网页快照格式无效。")
+    if entry.get("savedAs") in ("summary", "page"):
+        result["savedAs"] = entry["savedAs"]
+    return result
+
+
+def backup_member_limit(relative):
+    return MAX_DOCUMENT_BYTES if "/original." in relative else MAX_EXPORT_BYTES if relative == "links.json" else 1_500_000
+
+
+def import_backup(request, file):
+    thread = require_destination(request.get("threadId"))
+    root = safe_directory(directory(thread))
+    imported = 0
+    with zipfile.ZipFile(file) as archive, tempfile.TemporaryDirectory(prefix=".backup-", dir=root) as staging:
+        staging = Path(staging)
+        infos = archive.infolist()
+        if len(infos) > 5002 or sum(info.file_size for info in infos) > MAX_BACKUP_BYTES:
+            raise RequestError("备份超过大小上限。")
+        names = [info.filename for info in infos]
+        if len(names) != len(set(names)) or any(stat.S_ISLNK(info.external_attr >> 16) for info in infos):
+            raise RequestError("备份内容无效。")
+        if archive.getinfo("manifest.json").file_size > 2_000_000:
+            raise RequestError("备份文件清单过大。")
+        manifest = json.loads(archive.read("manifest.json"))
+        if manifest.get("format") != "pagefolio-backup-v1" or not isinstance(manifest.get("entries"), list):
+            raise RequestError("备份格式无效。")
+        records = manifest["entries"]
+        paths = [entry["path"] for entry in records]
+        if len(records) > 5000 or len(paths) != len(set(paths)) or set(names) != {"manifest.json", "README.md"} | set(paths):
+            raise RequestError("备份文件清单无效。")
+        links = imported_links(thread)
+        documents = {}
+        snapshots = {}
+        for item in records:
+            path = item["path"]
+            match = BACKUP_ENTRY.fullmatch(path)
+            if not match or not UUID.fullmatch(match[1]):
+                raise RequestError("备份路径无效。")
+            relative = match[2]
+            limit = backup_member_limit(relative)
+            if archive.getinfo(path).file_size > limit:
+                raise RequestError("备份资料过大。")
+            raw = archive.read(path)
+            if item.get("size") != len(raw) or item.get("sha256") != hashlib.sha256(raw).hexdigest():
+                raise RequestError("备份校验失败。")
+            if relative.startswith("snapshots/"):
+                if len(raw) > 1_500_000:
+                    raise RequestError("快照过大。")
+                first, separator, content = raw.partition(b"\n")
+                snapshot = relative.split("/")[-1]
+                if not separator:
+                    raise RequestError("快照格式无效。")
+                entry = validate_imported_snapshot(json.loads(first), snapshot)
+                content.decode("utf-8")
+                snapshots.setdefault(snapshot, json.dumps(entry, ensure_ascii=False).encode() + b"\n" + content)
+            elif relative.startswith("documents/"):
+                _, identifier, member = relative.split("/")
+                target = documents.setdefault((match[1], identifier), {})
+                target[member] = raw
+            elif relative == "links.json":
+                links.extend({"url": url, "title": title} for url, title in collect_links(json.loads(raw)).items())
+        for (_, identifier), members in documents.items():
+            entry = json.loads(members["material.json"])
+            extension = entry.get("extension")
+            if extension not in DOCUMENT_TYPES or set(members) != {"material.json", "original" + extension}:
+                raise RequestError("备份文档无效。")
+            raw = members["original" + extension]
+            if identifier != "doc-" + hashlib.sha256(raw).hexdigest() or len(raw) > MAX_DOCUMENT_BYTES or entry.get("id") != identifier:
+                raise RequestError("备份文档校验失败。")
+            if not isinstance(entry.get("sections"), list) or len(entry["sections"]) > 1500:
+                raise RequestError("备份文档格式无效。")
+            for section in entry["sections"]:
+                string(section["label"], "文档位置", 200)
+                string(section["text"], "文档文本", 150_000, allow_empty=True)
+            string(entry["title"], "文件标题", 500)
+            if entry.get("url"):
+                web_url(entry["url"])
+            if entry.get("kind") != DOCUMENT_TYPES[extension] or len(json.dumps(entry, ensure_ascii=False).encode()) + 1 > MAX_DOCUMENT_METADATA:
+                raise RequestError("备份文档格式无效。")
+            if sum(len(section["text"]) for section in entry["sections"]) > 120_000:
+                raise RequestError("备份文档过大。")
+            entry["attached"] = False
+            entry = validate_document_record(entry)
+            folder = staging / identifier
+            if not folder.exists():
+                folder.mkdir()
+                atomic_bytes(folder / ("original" + extension), raw)
+                write_document_metadata(folder, entry)
+        # All members are validated before publishing. Existing IDs are never overwritten.
+        check_scope(request.get("scope"))
+        added = []
+        try:
+            for name, raw in snapshots.items():
+                destination = root / name
+                if not destination.exists():
+                    source = staging / name
+                    atomic_bytes(source, raw)
+                    os.link(source, destination)
+                    added.append(destination)
+                    imported += 1
+            destination_root = safe_directory(root / "documents")
+            for path in staging.iterdir():
+                if path.is_dir() and DOCUMENT_ID.fullmatch(path.name):
+                    destination = destination_root / path.name
+                    if not destination.exists():
+                        path.rename(destination)
+                        added.append(destination)
+                        imported += 1
+            merged_links = [{"url": url, "title": title} for url, title in collect_links(links).items()]
+            atomic_json(root / "imported-links.json", merged_links)
+        except BaseException:
+            for path in reversed(added):
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
+            raise
+    return {"imported": imported, "links": len(merged_links)}
+
+
 def dispatch(request):
     if not isinstance(request, dict):
         raise RequestError("无效的本地连接器请求。")
+    configure_provider(request)
     action = request.get("action")
+    if action == "getCapabilities":
+        return capabilities()
+    if action == "chooseStorage":
+        return choose_storage()
+    check_scope(request.get("scope"))
+    if action in ("saveSource", "saveExcerpt", "readSnapshot", "openSnapshot", "retryAttachment", "openChat", "listSources", "listNativeSources", "listProvidedSources", "exportChat") and request.get("threadId") and ("scope" in request or _provider == "claude"):
+        require_destination(request["threadId"])
+    if action == "createWorkspace" and _provider == "claude":
+        return create_workspace(request)
     if action == "listChats":
+        if _provider == "claude":
+            chats = local_chats(string(request.get("search", ""), "搜索词", 100, allow_empty=True))
+            return {"threads": chats, "nextCursor": None} if request.get("paged") else chats
         search = string(request.get("search", ""), "搜索词", 100, allow_empty=True)
         if request.get("paged") is True:
             cursor = request.get("cursor")
@@ -825,13 +1771,36 @@ def dispatch(request):
                 cursor = string(cursor, "聊天分页标记", 4000)
             return list_chat_page(search, cursor)
         return list_chat_page(search)["threads"]
+    if action == "listImportedLinks":
+        thread = require_destination(request.get("threadId"))
+        links = imported_links(thread)
+        docs = directory(thread) / "documents"
+        if docs.is_dir() and not docs.is_symlink():
+            for folder in docs.iterdir():
+                try:
+                    entry = document_metadata(folder)
+                    if entry.get("url"):
+                        links.append({"url": web_url(entry["url"]), "title": entry["title"]})
+                except (OSError, ValueError, KeyError, RequestError):
+                    continue
+        cursor = request.get("cursor") or "0"
+        if not isinstance(cursor, str) or not cursor.isdigit() or len(cursor) > 9:
+            raise RequestError("来源分页标记无效。")
+        start = int(cursor)
+        return {"sources": links[start:start + 60], "nextCursor": str(start + 60) if start + 60 < len(links) else None}
+    if action == "backupExport":
+        return backup_export(request)
     if action == "listSources":
         if request.get("paged") is True:
             return list_source_page(request.get("threadId"), request.get("cursor"))
         return list_source_page(request.get("threadId"), limit=100)["sources"]
     if action == "listNativeSources":
+        if _provider == "claude":
+            return {"sources": [], "nextCursor": None}
         return list_native_source_page(request.get("threadId"), request.get("cursor"), request.get("linksOnly") is True)
     if action == "listProvidedSources":
+        if _provider == "claude":
+            return {"sources": [], "nextCursor": None}
         if request.get("batch") is True:
             # Validate before passing the cursor to the shared pagination loop.
             thread = thread_id(request.get("threadId"))
@@ -841,9 +1810,19 @@ def dispatch(request):
             return list_provided_source_batch(thread, cursor)
         return list_provided_source_page(request.get("threadId"), request.get("cursor"))
     if action == "listSummaryModels":
+        if _provider == "claude":
+            return {"models": [], "nextCursor": None}
         return summary_models(request.get("cursor"))
     if action == "summarize":
-        return summarize(request)
+        if _provider != "codex":
+            raise RequestError("请在 Claude 中使用本地 MCP 读取资料。")
+        result = summarize(request)
+        check_scope(request.get("scope"))
+        return result
+    if action in ("editSource", "unlinkSource", "listDocuments", "readDocument", "openDocument", "saveDocumentSummary", "retryDocumentLink"):
+        return {"editSource": edit_source, "unlinkSource": unlink_source, "listDocuments": list_documents,
+                "readDocument": read_document, "openDocument": open_document, "saveDocumentSummary": save_document_summary,
+                "retryDocumentLink": retry_document}[action](request)
     if action == "saveSource":
         return save_source(request)
     if action == "saveExcerpt":
@@ -862,6 +1841,8 @@ def dispatch(request):
     if action == "revealExport":
         return reveal_export(request.get("name"))
     if action == "openChat":
+        if _provider != "codex":
+            raise RequestError("请在 Claude 中打开本地 MCP。")
         link = "codex://threads/" + thread_id(request.get("threadId"))
         subprocess.run(["/usr/bin/open", link], check=True, capture_output=True, timeout=6)
         return None
@@ -891,7 +1872,7 @@ def read_frame(stream, remaining=None):
 
 
 def export_stream(stream, request, opening_bytes):
-    thread = thread_id(request.get("threadId"))
+    thread = require_destination(request.get("threadId")) if "scope" in request or _provider == "claude" else thread_id(request.get("threadId"))
     chat_name = string(request.get("chatName", ""), "聊天名称", 500, allow_empty=True)
     links = []
     remaining = MAX_EXPORT_BYTES - opening_bytes
@@ -903,6 +1884,7 @@ def export_stream(stream, request, opening_bytes):
             raise RequestError("导出传输中断。")
         action = frame.get("action")
         if action == "exportChatCommit":
+            check_scope(request.get("scope"))
             return export_chat({"threadId": thread, "chatName": chat_name, "links": links})
         batch = frame.get("links")
         if action != "exportChatLinks" or not isinstance(batch, list) or len(batch) > 32:
@@ -912,23 +1894,35 @@ def export_stream(stream, request, opening_bytes):
 
 def main():
     os.umask(0o077)
+    load_storage()
     source = sys.stdin.buffer
     sink = sys.stdout.buffer
     try:
         request, consumed = read_frame(source)
         if request is None:
             return
-        data = export_stream(source, request, consumed) if request.get("action") == "exportChatBegin" else dispatch(request)
+        configure_provider(request)
+        action = request.get("action")
+        if action == "readSessionBegin":
+            read_session(source, sink, request)
+            return
+        if action == "exportChatBegin":
+            check_scope(request.get("scope"))
+            data = export_stream(source, request, consumed)
+        elif action == "backupImportBegin":
+            check_scope(request.get("scope"))
+            data = file_stream(source, request, consumed, MAX_BACKUP_BYTES, import_backup)
+        elif action == "documentBegin":
+            check_scope(request.get("scope"))
+            data = file_stream(source, request, consumed, MAX_DOCUMENT_BYTES, process_document)
+        else:
+            data = dispatch(request)
         response = {"ok": True, "data": data}
     except RequestError as exc:
         response = {"ok": False, "error": str(exc)}
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, TypeError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError):
         response = {"ok": False, "error": "本地连接器操作失败。请检查 Codex 与资料目录是否可用。"}
-    encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")
-    if len(encoded) > MAX_FRAME:
-        encoded = json.dumps({"ok": False, "error": "本地返回结果太大。"}).encode("utf-8")
-    sink.write(struct.pack("=I", len(encoded)) + encoded)
-    sink.flush()
+    write_response(sink, response)
 
 
 if __name__ == "__main__":

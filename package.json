@@ -1,0 +1,10 @@
+{
+  "name": "pagefolio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "python3 -B -m unittest discover -s tests && node tests/browser.cjs"
+  },
+  "devDependencies": {"playwright": "1.62.1"}
+}

@@ -16,6 +16,7 @@
         <button id="change-destination" class="text-button" type="button" aria-expanded="false"
                 aria-controls="destination-fields" data-text="change">更改</button>
       </div>
+      <button id="create-workspace" class="text-button" type="button" hidden data-text="newWorkspace">新建资料区</button>
       <span id="connection" class="connection" data-state="pending" role="status" data-text="connecting">连接中</span>
       <div class="utilities">
         <button id="settings" class="icon-button settings-button" type="button"
@@ -57,6 +58,7 @@
       </button>
       <button id="save" class="primary" type="button" disabled data-text="savePage">保存网页</button>
     </div>
+    <p id="saved-indicator" class="saved-indicator" hidden data-text="savedAlready">已经保存</p>
     <p id="save-status" role="status"></p>
   </header>
 
@@ -64,6 +66,7 @@
     <section class="reading" aria-label="网页总览和已保存资料" data-label="readingLabel">
       <div class="tabs">
         <button id="overview-tab" aria-pressed="true" aria-controls="overview" type="button" data-text="overview">网页总览</button>
+        <button id="documents-tab" aria-pressed="false" aria-controls="documents" type="button" data-text="documents">本地资料</button>
         <button id="sources-tab" aria-pressed="false" aria-controls="sources" type="button" data-text="sources">Sources</button>
       </div>
       <div id="overview">
@@ -77,6 +80,22 @@
         </div>
         <div id="summary-tools" class="summary-tools" hidden>
           <label for="summary-model" data-text="model">AI 摘要模型</label>
+          <div class="summary-preferences">
+            <label for="summary-mode" data-text="summaryMode">摘要模式</label>
+            <select id="summary-mode">
+              <option value="quick" data-text="modeQuick">快速阅读</option>
+              <option value="deep" data-text="modeDeep">深度阅读</option>
+              <option value="technical" data-text="modeTechnical">技术文档</option>
+              <option value="study" data-text="modeStudy">学习笔记</option>
+              <option value="custom" data-text="modeCustom">自定义</option>
+            </select>
+            <label for="summary-language" data-text="summaryLanguage">摘要语言</label>
+            <select id="summary-language">
+              <option value="zh">简体中文</option><option value="en">English</option>
+              <option value="original" data-text="originalLanguage">跟随原文</option>
+            </select>
+            <textarea id="summary-instruction" rows="3" maxlength="2000" hidden data-label="customInstruction" data-placeholder="customInstruction"></textarea>
+          </div>
           <div class="summary-controls">
             <select id="summary-model" disabled><option value="" disabled hidden selected data-text="loadingModels">正在读取模型…</option></select>
             <button id="summarize" type="button" disabled
@@ -84,6 +103,7 @@
           </div>
           <button id="retry-models" class="text-button" type="button" hidden data-text="retryModels">重试读取模型</button>
         </div>
+        <p id="summary-account-warning" class="source-site" role="status" hidden data-text="summaryAccountUnavailable"></p>
         <p id="summary-status" role="status"></p>
         <div id="lead" class="lead" hidden></div>
         <div id="summary-actions" class="summary-actions" hidden>
@@ -106,6 +126,11 @@
             <button id="close-excerpt" class="text-button" type="button" data-text="close">关闭</button>
           </div>
         </form>
+        <div id="outline-controls" class="outline-controls" hidden>
+          <button id="expand-sections" class="text-button" type="button" data-text="expandAll">全部展开</button>
+          <button id="collapse-sections" class="text-button" type="button" data-text="collapseAll">全部折叠</button>
+          <select id="section-jump" data-label="jumpSection" aria-label="章节导航"></select>
+        </div>
         <ul id="sections" class="outline"></ul>
       </div>
       <div id="sources" hidden>
@@ -120,6 +145,7 @@
           </div>
         </div>
         <p id="open-chat-status" role="status"></p>
+        <p id="cache-time" class="cache-time"></p>
         <p id="source-status" role="status"></p>
         <div id="source-tools" class="source-tools" hidden>
           <input id="source-search" type="search" maxlength="100" aria-label="按标题或域名搜索"
@@ -130,12 +156,34 @@
             <option value="summary" data-text="sourceTypeSummary">摘要</option>
             <option value="excerpt" data-text="sourceTypeExcerpt">摘录</option>
           </select>
+          <select id="source-sort" aria-label="排序" data-label="sortSources">
+            <option value="recent" data-text="sortRecent">最近保存</option><option value="title" data-text="sortTitle">标题</option>
+            <option value="domain" data-text="sortDomain">网站</option><option value="favorite" data-text="sortFavorite">收藏优先</option>
+          </select>
           <button id="export-chat" class="text-button export-button" type="button" data-text="exportChat">导出此聊天</button>
+        </div>
+        <div class="data-actions">
+          <button id="backup-chat" class="text-button" type="button" data-text="backupChat">备份聊天</button>
+          <button id="backup-project" class="text-button" type="button" data-text="backupProject">备份项目</button>
+          <label class="file-button"><span data-text="importBackup">导入备份</span><input id="backup-file" type="file" accept=".zip" /></label>
         </div>
         <p id="source-filter-status" role="status"></p>
         <p id="source-action-status" role="status"></p>
         <button id="reveal-export" class="text-button" type="button" data-text="revealExport" hidden>在 Finder 中显示</button>
         <ul id="source-list"></ul>
+      </div>
+      <div id="documents" hidden>
+        <div class="document-toolbar">
+          <label class="file-button"><span data-text="importDocument">导入文件</span><input id="document-file" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.tiff,.tif,.srt,.vtt"></label>
+          <button id="import-transcript" class="text-button" type="button" data-text="importTranscript">读取已加载字幕</button>
+          <button id="refresh-documents" class="icon-button" type="button" data-label="refreshSources" aria-label="刷新"><span class="refresh-icon" aria-hidden="true"></span></button>
+        </div>
+        <p class="document-hint" data-text="documentHint">PDF、图片 OCR 和字幕，按当前聊天保存。</p>
+        <label for="document-url" data-text="originalUrl">原始网页链接（可选）</label>
+        <input id="document-url" type="url" maxlength="3000" placeholder="https://">
+        <p id="document-summary-warning" class="source-site" role="status" hidden data-text="summaryAccountUnavailable"></p>
+        <p id="document-status" role="status"></p>
+        <ul id="document-list"></ul>
       </div>
     </section>
   </main>

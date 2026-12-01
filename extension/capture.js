@@ -2,7 +2,7 @@ export function capturePage() {
   const limit = 120_000;
   const slice = (text, end) => text.slice(0, end).replace(/[\uD800-\uDBFF]$/u, "");
   const excluded = "nav, footer, aside, form, script, style, template, noscript, input, select, textarea, button, iframe, [contenteditable], [role=textbox], [role=navigation], [role=dialog], [hidden], [aria-hidden=true]";
-  const candidates = [...document.querySelectorAll("main, [role=main], article")];
+  const candidates = [...document.querySelectorAll("main, [role=main], article, [role=article]")];
   const permitted = element => element && !element.isContentEditable && !element.closest(excluded);
   const structurallyHidden = style => style.display === "none" || style.contentVisibility === "hidden" || style.opacity === "0"
     || (style.visibility === "collapse" && /^table-(?:row|row-group|header-group|footer-group|column|column-group)$/u.test(style.display));
@@ -152,7 +152,7 @@ export function capturePage() {
         const text = normalize(node.textContent);
         add("heading", slice(text, 500), Number(tag[1]), node.id || sectionId,
           text.length <= 500 ? normalize(inlineMarkdown(node)) : "");
-      } else if (tag === "PRE") {
+      } else if (tag === "PRE" || node.getAttribute("role") === "code") {
         flush();
         add("code", trimCodeBlock(node.textContent));
       } else if (tag === "LI") {
@@ -163,12 +163,17 @@ export function capturePage() {
         node.querySelectorAll(":scope > ul, :scope > ol").forEach(walk);
       } else if (tag === "TABLE") {
         flush();
+        const caption = node.querySelector(":scope > caption");
+        if (caption) add("text", normalize(caption.textContent), 0, "", normalize(inlineMarkdown(caption)));
         for (const row of node.querySelectorAll("tr")) {
+          if (row.closest("table") !== node) continue;
           const cells = [...row.cells];
           const text = cells.map(cell => normalize(cell.textContent)
             || normalize([...cell.querySelectorAll("img[alt]")].map(image => image.alt).join(" ")));
           if (!text.some(Boolean)) continue;
+          const previous = blocks.length;
           add("text", text.join(" | "), 0, "", cells.map(cell => normalize(inlineMarkdown(cell))).join(" | "));
+          if (blocks.length > previous && cells.length && cells.every(cell => cell.tagName === "TH")) blocks.at(-1).tableHeader = true;
         }
       } else if (tag === "BR") {
         flush();

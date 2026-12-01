@@ -56,3 +56,34 @@ select {
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .settings-status:not(:empty) { margin-top: 7px; }
 .settings-status[data-error="true"] { color: var(--error); }
+
+:root[data-theme="light"] { color-scheme: light; --canvas:#f7f7fc; --surface:#fff; --text:#252139; --muted:#5e586e; --line:#dcd9ea; --accent:#5142a7; --error:#9c392b; }
+:root[data-theme="dark"] { color-scheme: dark; --canvas:#22202d; --surface:#2a2736; --text:#f5f2fd; --muted:#c1bbd0; --line:#4a445e; --accent:#c8baff; --error:#ffaf9e; }
+[hidden] { display: none !important; }
+main { width:min(100% - 32px, 860px); margin:clamp(24px, 6vh, 64px) auto; }
+.settings-header { border-bottom:1px solid var(--line); padding-bottom:20px; }
+.version { margin-left:auto; color:var(--muted); font-size:12px; }
+.settings-layout { display:grid; grid-template-columns:148px minmax(0, 1fr); gap:32px; align-items:start; }
+nav { display:flex; flex-direction:column; gap:4px; padding-top:28px; position:sticky; top:16px; }
+nav a { color:var(--muted); text-decoration:none; padding:8px 12px; border-radius:6px; }
+nav a:hover, nav a:focus-visible { color:var(--accent); background:var(--surface); }
+.settings-content { min-width:0; }
+section { scroll-margin-top:18px; }
+.setting-row { border-radius:0; border-bottom:0; }
+.setting-row:first-of-type { border-radius:8px 8px 0 0; }
+.setting-row:last-of-type { border-bottom:1px solid var(--line); border-radius:0 0 8px 8px; }
+.setting-row:only-of-type { border-radius:8px; }
+.stack { display:grid; grid-template-columns:minmax(0, 1fr); }
+.stack button { justify-self:start; }
+button, textarea { font:inherit; color:var(--text); background:var(--surface); border:1px solid var(--line); padding:7px 10px; border-radius:6px; }
+button { cursor:pointer; font-weight:600; }
+button:disabled { opacity:.55; }
+textarea { width:100%; resize:vertical; }
+input[type="checkbox"] { accent-color:var(--accent); width:18px; height:18px; }
+#storage-path { overflow-wrap:anywhere; }
+.details { font-size:13px; color:var(--muted); padding:8px 12px; }
+@media(max-width:630px) {
+  .settings-layout { grid-template-columns:1fr; gap:0; }
+  nav { position:static; flex-direction:row; flex-wrap:wrap; gap:2px; padding-top:12px; }
+  nav a { padding:5px 8px; }
+}
