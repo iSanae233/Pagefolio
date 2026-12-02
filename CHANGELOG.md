@@ -1,3 +1,11 @@
+# Pagefolio 1.1.0
+
+- 专注 Codex：移除 Claude Desktop / MCPB 集成与独立资料区，简化连接设置。
+- 保留 Codex 原生 Project、Chat、Sources、AI 摘要、本地文档及导出/备份流程。
+- 继续使用既有 Codex 资料目录和缓存命名空间；旧版独立资料原位保留。
+- CI 构建 Codex 专用 ZIP，校验浏览器扩展、Python 连接器与 npm 清单版本一致。
+- 增加 Codex 来源关联、失败重试、解除关联及旧连接配置迁移回归测试。
+
 # Pagefolio 1.0.0
 
 ## 阅读和性能

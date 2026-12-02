@@ -33,7 +33,6 @@ const excerptForm = element("excerpt-form");
 const saveExcerpt = element("save-excerpt");
 let draftExcerpt;
 let language = "zh";
-let provider = "codex";
 let connectorScope = null;
 let connectorCapabilities;
 let cacheEnabled = true;
@@ -41,8 +40,8 @@ let cacheEpoch = 0;
 let connectionGeneration = 0;
 let connectionVerification;
 let connected = false;
-const context = () => ({ provider, scope: connectorScope });
-const canSummarize = () => connected && provider === "codex" && connectorCapabilities?.summaryAvailable === true;
+const context = () => ({ scope: connectorScope });
+const canSummarize = () => connected && connectorCapabilities?.summaryAvailable === true;
 const summaryConfig = model => ({
   model, language: element("summary-language").value,
   mode: element("summary-mode").value,
@@ -272,7 +271,7 @@ async function capture(expectedTabId, { duringLoad = false } = {}) {
     status("title", page.title || msg("untitledPage"));
     element("title").title = element("title").textContent;
     showOverview(page);
-    modelToggle.hidden = provider !== "codex";
+    modelToggle.hidden = false;
     restoreSummary(page).catch(() => {});
     const target = result.documentId ? { tabId: tab.id, documentIds: [result.documentId] } : { tabId: tab.id };
     chrome.scripting.executeScript({ target, func: installSelectionClipper }).catch(() => {});
@@ -284,7 +283,7 @@ async function capture(expectedTabId, { duringLoad = false } = {}) {
 }
 
 function updateSummaryControls() {
-  element("summary-account-warning").hidden = !connected || provider !== "codex" || canSummarize();
+  element("summary-account-warning").hidden = !connected || canSummarize();
   modelSelect.disabled = !canSummarize() || !models.size || Boolean(pendingSummary);
   summarize.disabled = !canSummarize() || !currentPage || !modelSelect.value || Boolean(pendingSummary);
   regenerate.disabled = !canSummarize() || Boolean(pendingSummary) || !models.has(currentPage?.summary?.model);
@@ -397,13 +396,13 @@ async function verifyConnectionOnce(generation) {
   try {
     const next = await host("getCapabilities", { scope: null });
     if (generation !== connectionGeneration) return false;
-    if (!connected || !next.scope || next.version !== "1.0.0" || next.scope !== connectorScope) {
+    if (!connected || !next.scope || next.version !== "1.1.0" || next.scope !== connectorScope) {
       await loadChats();
       return false;
     }
     const eligibilityChanged = next.summaryAvailable !== connectorCapabilities?.summaryAvailable;
     connectorCapabilities = next;
-    if (eligibilityChanged && provider === "codex") {
+    if (eligibilityChanged) {
       loadModels().then(() => restoreSummary(currentPage, true)).catch(() => {});
     }
     return true;
@@ -464,7 +463,7 @@ async function generateSummary(force = false) {
     const input = summaryInput(page.body, config.language);
     const response = await host("summarize", { ...config, title: page.title, body: input.body });
     const summary = { ...response, ...config, inputTruncated: input.truncated || response.inputTruncated };
-    if (connectorScope === scope && provider === "codex") {
+    if (connectorScope === scope) {
       if (cacheEnabled && cacheEpoch === epoch) await cachePut(key, summary, generation);
       if (isCurrent()) {
         page.summary = summary;
@@ -485,13 +484,12 @@ async function readPages(action, args, property) {
   const items = [];
   const cursors = new Set();
   const scope = connectorScope;
-  const selectedProvider = provider;
-  const connection = selectedProvider === "codex" && connectorCapabilities?.readSession ? connectReader(scope) : null;
+  const connection = connectorCapabilities?.readSession ? connectReader(scope) : null;
   let cursor;
   try {
     if (connection) await connection.ready;
     do {
-      const payload = { action, ...args, paged: true, cursor, provider: selectedProvider, scope };
+      const payload = { action, ...args, paged: true, cursor, scope };
       const page = await (connection ? connection.request(payload) : host(action, payload));
       items.push(...(Array.isArray(page) ? page : page[property]));
       cursor = page.nextCursor;
@@ -551,7 +549,7 @@ async function loadChats() {
   try {
     const capabilities = await host("getCapabilities", { scope: null });
     if (generation !== connectionGeneration) return;
-    if (capabilities.version !== "1.0.0") throw uiError(msg("connectorUpgrade"));
+    if (capabilities.version !== "1.1.0") throw uiError(msg("connectorUpgrade"));
     if (!capabilities.scope) throw uiError(msg("connectionUnavailable"));
     if (connectorScope !== capabilities.scope) {
       ++sourceVersion;
@@ -564,10 +562,7 @@ async function loadChats() {
     }
     connectorScope = capabilities.scope;
     connectorCapabilities = capabilities;
-    const prefix = provider === "claude" ? "claude" : "";
-    const keys = [prefix + "lastProject", prefix + "lastChat"];
-    const last = await chrome.storage.local.get(keys);
-    const lastProject = last[keys[0]], lastChat = last[keys[1]];
+    const { lastProject, lastChat } = await chrome.storage.local.get(["lastProject", "lastChat"]);
     const threads = await readPages("listChats", {}, "threads");
     if (generation !== connectionGeneration) return;
     const threadsById = new Map(threads.map(thread => [
@@ -599,18 +594,10 @@ async function loadChats() {
     updateChats(lastChat);
     project.disabled = !projects.size;
     status("connection", msg("connected"), "success");
-    element("create-workspace").hidden = provider !== "claude";
-    element("open-chat").hidden = provider !== "codex";
-    if (!projects.size) status("chat-status", msg(provider === "claude" ? "documentEmpty" : "noChats"));
-    if (provider === "codex") await loadModels();
-    else {
-      models.clear();
-      modelToggle.hidden = true;
-      status("summary-status", msg("claudeHint"));
-      updateSummaryControls();
-    }
+    if (!projects.size) status("chat-status", msg("noChats"));
+    await loadModels();
     if (generation !== connectionGeneration) return;
-    if (currentPage) modelToggle.hidden = provider !== "codex";
+    if (currentPage) modelToggle.hidden = false;
     restoreSummary(currentPage, true).catch(() => {});
     if (chat.value && element("sources").hidden) loadSources(false, true);
   } catch (error) {
@@ -710,8 +697,8 @@ async function jumpToPassage(url, target, fromExcerpt = false) {
 }
 
 function sourcePreview(source, threadId) {
-  const scope = connectorScope, selectedProvider = provider;
-  const active = () => activeSelection(threadId, scope, selectedProvider);
+  const scope = connectorScope;
+  const active = () => activeSelection(threadId, scope);
   const details = create("details");
   const caption = localizedText(create("summary"), source.kind === "excerpt" ? "previewExcerpt" : "previewSummary");
   caption.className = "text-button preview-toggle";
@@ -729,7 +716,7 @@ function sourcePreview(source, threadId) {
     const args = { threadId, snapshotId: source.snapshotId };
     try {
       if (!active() || !await verifyConnection() || !active()) return;
-      const snapshot = await host("readSnapshot", { ...args, scope, provider: selectedProvider });
+      const snapshot = await host("readSnapshot", { ...args, scope });
       if (!active()) return;
       const body = create("pre", snapshot.text);
       body.className = "source-preview-text";
@@ -781,14 +768,14 @@ function sourceType(source) {
 }
 
 async function retrySourceLink(button, source, threadId) {
-  const scope = connectorScope, selectedProvider = provider;
-  if (!activeSelection(threadId, scope, selectedProvider) || !await verifyConnection()) return;
+  const scope = connectorScope;
+  if (!activeSelection(threadId, scope) || !await verifyConnection()) return;
   button.disabled = true;
   status("source-action-status", "");
   try {
     const result = await host("retryAttachment", { threadId, snapshotId: source.snapshotId });
     if (!result.attached) throw uiError(msg("retryLinkFailed"));
-    if (connectorScope === scope && provider === selectedProvider) await updateSavedSource(threadId, { ...source, association: "linked" }, scope, selectedProvider);
+    if (connectorScope === scope) await updateSavedSource(threadId, { ...source, association: "linked" }, scope);
     if (chat.value === threadId) status("source-action-status", msg("retryLinkDone"), "success");
   } catch {
     if (chat.value === threadId) status("source-action-status", msg("retryLinkFailed"), "error");
@@ -835,25 +822,25 @@ function sourceRow(source, threadId) {
     }[state]);
     badge.dataset.association = state;
     relation.append(badge);
-    if (provider === "codex" && state !== "linked") {
+    if (state !== "linked") {
       const retry = localizedText(create("button"), "retryLink");
       retry.type = "button";
       retry.className = "text-button";
       retry.addEventListener("click", () => retrySourceLink(retry, source, threadId));
       relation.append(retry);
     }
-    const scope = connectorScope, selectedProvider = provider;
+    const scope = connectorScope;
     const actions = create("div");
     actions.className = "preview-actions";
     const action = (label, handler) => {
       const button = localizedText(create("button"), label);
       button.className = "text-button";
       button.addEventListener("click", async () => {
-        if (!activeSelection(threadId, scope, selectedProvider) || !await verifyConnection()) return;
+        if (!activeSelection(threadId, scope) || !await verifyConnection()) return;
         button.disabled = true;
         try {
           await handler();
-          if (activeSelection(threadId, scope, selectedProvider)) await loadSources(true);
+          if (activeSelection(threadId, scope)) await loadSources(true);
         } catch { status("source-action-status", msg("connectorRequest"), "error"); }
         finally { button.disabled = false; }
       });
@@ -864,7 +851,7 @@ function sourceRow(source, threadId) {
       const note = prompt(t("editNote"), source.note || "");
       if (note !== null) await host("editSource", { threadId, snapshotId: source.snapshotId, note: note.slice(0, 2000) });
     });
-    if (provider === "codex" && state === "linked") action("unlinkSource", () =>
+    if (state === "linked") action("unlinkSource", () =>
       confirm(t("unlinkConfirm")) && host("unlinkSource", { threadId, snapshotId: source.snapshotId }));
     row.append(relation, actions, sourcePreview(source, threadId));
   }
@@ -897,16 +884,17 @@ function mergeSources(sources) {
   return results.filter(source => source.snapshotId || !snapshotURLs.has(new URL(source.url).href));
 }
 
-const cacheKey = (threadId, scope = connectorScope, selectedProvider = provider) => scope ? "sources:" + selectedProvider + ":" + scope + ":" + threadId : null;
+// Preserve the existing Codex cache namespace across upgrades.
+const cacheKey = (threadId, scope = connectorScope) => scope ? "sources:codex:" + scope + ":" + threadId : null;
 
-async function cachedSources(threadId, scope = connectorScope, selectedProvider = provider) {
-  const key = cacheKey(threadId, scope, selectedProvider);
+async function cachedSources(threadId, scope = connectorScope) {
+  const key = cacheKey(threadId, scope);
   if (!key) return null;
   return sourceCache.get(key) ?? (cacheEnabled ? await cacheGet(key) : null);
 }
 
-async function storeSources(threadId, sources, generation = null, scope = connectorScope, selectedProvider = provider) {
-  const key = cacheKey(threadId, scope, selectedProvider);
+async function storeSources(threadId, sources, generation = null, scope = connectorScope) {
+  const key = cacheKey(threadId, scope);
   if (!key) return;
   const record = { updatedAt: Date.now(), sources };
   sourceCache.set(key, record);
@@ -917,11 +905,10 @@ async function storeSources(threadId, sources, generation = null, scope = connec
 function fetchSources(threadId) {
   if (sourceLoads.has(threadId)) return sourceLoads.get(threadId);
   const scope = connectorScope;
-  const sourceProvider = provider;
   const epoch = cacheEpoch;
   const request = (async () => {
     const generation = cacheEnabled ? await cacheGeneration() : null;
-    if (connectorScope !== scope || provider !== sourceProvider) return {sources: [], incomplete: true};
+    if (connectorScope !== scope) return {sources: [], incomplete: true};
     const feeds = await Promise.allSettled([
       readPages("listNativeSources", { threadId, linksOnly: true }, "sources"),
       readPages("listSources", { threadId }, "sources"),
@@ -936,7 +923,7 @@ function fetchSources(threadId) {
     }));
     const sources = mergeSources([...(native.value ?? []), ...snapshots, ...(provided.value ?? []), ...(imported.value ?? [])]);
     const incomplete = feeds.some(feed => feed.status === "rejected");
-    if (!incomplete && connectorScope === scope && provider === sourceProvider && cacheEpoch === epoch) await storeSources(threadId, sources, generation, scope, sourceProvider);
+    if (!incomplete && connectorScope === scope && cacheEpoch === epoch) await storeSources(threadId, sources, generation, scope);
     return { sources, incomplete };
   })().finally(() => { if (sourceLoads.get(threadId) === request) sourceLoads.delete(threadId); });
   sourceLoads.set(threadId, request);
@@ -1055,7 +1042,7 @@ async function loadSources(refresh = false, alreadyVerified = false, background 
   if (!connected) return;
   const version = ++sourceVersion;
   const threadId = chat.value;
-  const scope = connectorScope, sourceProvider = provider;
+  const scope = connectorScope;
   element("source-header").hidden = !threadId;
   element("source-heading").textContent = chat.selectedOptions[0]?.textContent ?? "";
   openChat.disabled = !threadId || chat.disabled || openingChat;
@@ -1073,7 +1060,7 @@ async function loadSources(refresh = false, alreadyVerified = false, background 
   }
   if (!threadId) return;
 
-  const active = () => version === sourceVersion && activeSelection(threadId, scope, sourceProvider);
+  const active = () => version === sourceVersion && activeSelection(threadId, scope);
   if ((!alreadyVerified && !await verifyConnection()) || !active()) return;
   const cached = await cachedSources(threadId);
   if (!active()) return;
@@ -1112,19 +1099,19 @@ async function loadSources(refresh = false, alreadyVerified = false, background 
   }
 }
 
-async function updateSavedSource(threadId, source, scope, selectedProvider) {
-  const matches = () => connectorScope === scope && provider === selectedProvider && connected;
+async function updateSavedSource(threadId, source, scope) {
+  const matches = () => connectorScope === scope && connected;
   await sourceLoads.get(threadId);
   if (!matches()) return;
-  const cached = await cachedSources(threadId, scope, selectedProvider);
+  const cached = await cachedSources(threadId, scope);
   if (!matches()) return;
   if (cached) {
     const old = cached.sources.find(item => source.snapshotId && item.snapshotId === source.snapshotId);
     const merged = mergeSources([{ ...old, ...source }, ...cached.sources]);
-    await storeSources(threadId, merged, null, scope, selectedProvider);
-    if (activeSelection(threadId, scope, selectedProvider)) renderSources(merged);
+    await storeSources(threadId, merged, null, scope);
+    if (activeSelection(threadId, scope)) renderSources(merged);
   }
-  if (activeSelection(threadId, scope, selectedProvider)) await loadSources(true);
+  if (activeSelection(threadId, scope)) await loadSources(true);
 }
 
 async function copyOverview() {
@@ -1140,9 +1127,9 @@ async function copyOverview() {
 }
 
 async function savePage(summaryOnly = false) {
-  const page = currentPage, threadId = chat.value, scope = connectorScope, selectedProvider = provider;
+  const page = currentPage, threadId = chat.value, scope = connectorScope;
   if (!page || !threadId || chat.disabled || saving || !await verifyConnection()
-      || page !== currentPage || !activeSelection(threadId, scope, selectedProvider)) return;
+      || page !== currentPage || !activeSelection(threadId, scope)) return;
   const version = captureVersion;
   const { url, title, archived } = currentPage;
   const truncated = currentPage.truncated || archived.truncated;
@@ -1161,8 +1148,7 @@ async function savePage(summaryOnly = false) {
       summaryModel: summary?.model, summaryMode: summary?.mode, summaryLanguage: summary?.language, summaryTruncated: Boolean(summary && (truncated || summary.inputTruncated)),
     });
     if (version === captureVersion && threadId === chat.value) {
-      if (provider === "claude") status(feedback, msg("localSaved"), "success");
-      else if (result.attached) {
+      if (result.attached) {
         status(feedback, msg(summaryOnly ? "savedSummaryTo" : "savedPageTo", {
           chat: destinationName, summary: msg(summary ? "aiSummaryType" : "localSummaryType"),
         }), "success");
@@ -1170,10 +1156,10 @@ async function savePage(summaryOnly = false) {
         status(feedback, msg(result.attached === false ? "attachRetry" : "attachUpgrade"), "error");
       }
     }
-    if (connectorScope === scope && provider === selectedProvider) await updateSavedSource(threadId, {
+    if (connectorScope === scope) await updateSavedSource(threadId, {
       url, title, snapshotId: result.snapshotId, savedAs, savedAt: new Date().toISOString(), summaryModel: summary?.model,
       association: result.attached === true ? "linked" : result.attached === false ? "local" : "unknown",
-    }, scope, selectedProvider);
+    }, scope);
   } catch (error) {
     if (version === captureVersion && threadId === chat.value) status(feedback, errorText(error), "error");
   } finally {
@@ -1222,9 +1208,9 @@ async function clipSelection() {
 async function storeExcerpt(event) {
   event.preventDefault();
   const excerpt = draftExcerpt;
-  const threadId = chat.value, scope = connectorScope, selectedProvider = provider;
+  const threadId = chat.value, scope = connectorScope;
   if (!excerpt || !threadId || chat.disabled || saving || !await verifyConnection()
-      || draftExcerpt !== excerpt || !activeSelection(threadId, scope, selectedProvider)) return;
+      || draftExcerpt !== excerpt || !activeSelection(threadId, scope)) return;
   const destinationName = selectedChatName();
   saving = true;
   updateSave();
@@ -1234,13 +1220,13 @@ async function storeExcerpt(event) {
       threadId, title: excerpt.title, url: excerpt.url, excerpt: excerpt.text, note: element("excerpt-note").value,
     });
     if (draftExcerpt === excerpt && chat.value === threadId) {
-      status("summary-action-status", msg(provider === "claude" ? "localSaved" : result.attached ? "excerptSavedTo" : "attachRetry", { chat: destinationName }), result.attached || provider === "claude" ? "success" : "error");
-      if (result.attached || provider === "claude") closeExcerpt();
+      status("summary-action-status", msg(result.attached ? "excerptSavedTo" : "attachRetry", { chat: destinationName }), result.attached ? "success" : "error");
+      if (result.attached) closeExcerpt();
     }
-    if (connectorScope === scope && provider === selectedProvider) await updateSavedSource(threadId, {
+    if (connectorScope === scope) await updateSavedSource(threadId, {
       url: excerpt.url, title: excerpt.title, snapshotId: result.snapshotId, kind: "excerpt",
       association: result.attached === true ? "linked" : result.attached === false ? "local" : "unknown",
-    }, scope, selectedProvider);
+    }, scope);
   } catch (error) {
     if (draftExcerpt === excerpt && chat.value === threadId) status("summary-action-status", errorText(error), "error");
   } finally {
@@ -1251,7 +1237,7 @@ async function storeExcerpt(event) {
 
 async function openSelectedChat() {
   const threadId = chat.value;
-  if (!threadId || chat.disabled || openingChat || provider !== "codex" || !await verifyConnection()) return;
+  if (!threadId || chat.disabled || openingChat || !await verifyConnection()) return;
   openingChat = true;
   openChat.disabled = true;
   status("open-chat-status", "");
@@ -1268,8 +1254,8 @@ async function openSelectedChat() {
 let documentGeneration = 0;
 let documentBusy = false;
 
-function activeSelection(thread, scope, selectedProvider) {
-  return connected && chat.value === thread && connectorScope === scope && provider === selectedProvider;
+function activeSelection(thread, scope) {
+  return connected && chat.value === thread && connectorScope === scope;
 }
 
 async function loadDocuments() {
@@ -1280,8 +1266,8 @@ async function loadDocuments() {
     status("document-status", msg("selectDestination"));
     return;
   }
-  const scope = connectorScope, selectedProvider = provider;
-  const active = () => generation === documentGeneration && activeSelection(threadId, scope, selectedProvider);
+  const scope = connectorScope;
+  const active = () => generation === documentGeneration && activeSelection(threadId, scope);
   status("document-status", msg("documentLoading"));
   try {
     const rows = await readPages("listDocuments", { threadId }, "documents");
@@ -1329,7 +1315,7 @@ async function loadDocuments() {
           });
           copy.addEventListener("click", () => navigator.clipboard.writeText(result.textContent));
           actions.append(open, copy);
-          if (provider === "codex" && !entry.attached) {
+          if (!entry.attached) {
             const retry = localizedText(create("button"), "retryLink");
             retry.addEventListener("click", async () => {
               if (!active() || !await verifyConnection()) return;
@@ -1341,43 +1327,41 @@ async function loadDocuments() {
             });
             actions.append(retry);
           }
-          if (selectedProvider === "codex") {
-            const controls = create("div");
-            controls.className = "document-summary-controls preview-actions";
-            const model = create("select");
-            model.dataset.label = "model";
-            model.setAttribute("aria-label", t("model"));
-            const ai = localizedText(create("button"), "generate");
-            ai.addEventListener("click", async () => {
-              if (!active() || controls.dataset.busy === "true" || !canSummarize()) return;
-              controls.dataset.busy = "true";
-              updateDocumentSummaryControls(controls);
-              try {
-                if (!await verifyConnection() || !active() || !canSummarize() || !models.has(model.value)) return;
-                const config = summaryConfig(model.value);
-                const input = summaryInput(documentText(entry), config.language);
-                const response = await host("summarize", { ...config, scope, provider: selectedProvider, title: entry.title.slice(0, 500), body: input.body });
-                // Eligibility gates new model requests. A completed, verified
-                // result can still be stored in the same destination.
-                if (!active()) return;
-                const truncated = entry.truncated || input.truncated || response.inputTruncated;
-                await host("saveDocumentSummary", { ...args, scope, provider: selectedProvider, overview: response.overview, model: config.model,
-                  mode: config.mode, language: config.language, truncated });
-                if (active()) {
-                  result.textContent = overviewMarkdown(response.overview);
-                  truncation.hidden = !truncated;
-                  status("document-status", msg("documentSummarySaved"), "success");
-                }
-              } catch { if (active()) status("document-status", msg("documentFailed"), "error"); }
-              finally {
-                delete controls.dataset.busy;
-                updateDocumentSummaryControls(controls);
-              }
-            });
-            controls.append(model, ai);
+          const controls = create("div");
+          controls.className = "document-summary-controls preview-actions";
+          const model = create("select");
+          model.dataset.label = "model";
+          model.setAttribute("aria-label", t("model"));
+          const ai = localizedText(create("button"), "generate");
+          ai.addEventListener("click", async () => {
+            if (!active() || controls.dataset.busy === "true" || !canSummarize()) return;
+            controls.dataset.busy = "true";
             updateDocumentSummaryControls(controls);
-            actions.append(controls);
-          }
+            try {
+              if (!await verifyConnection() || !active() || !canSummarize() || !models.has(model.value)) return;
+              const config = summaryConfig(model.value);
+              const input = summaryInput(documentText(entry), config.language);
+              const response = await host("summarize", { ...config, scope, title: entry.title.slice(0, 500), body: input.body });
+              // Eligibility gates new model requests. A completed, verified
+              // result can still be stored in the same destination.
+              if (!active()) return;
+              const truncated = entry.truncated || input.truncated || response.inputTruncated;
+              await host("saveDocumentSummary", { ...args, scope, overview: response.overview, model: config.model,
+                mode: config.mode, language: config.language, truncated });
+              if (active()) {
+                result.textContent = overviewMarkdown(response.overview);
+                truncation.hidden = !truncated;
+                status("document-status", msg("documentSummarySaved"), "success");
+              }
+            } catch { if (active()) status("document-status", msg("documentFailed"), "error"); }
+            finally {
+              delete controls.dataset.busy;
+              updateDocumentSummaryControls(controls);
+            }
+          });
+          controls.append(model, ai);
+          updateDocumentSummaryControls(controls);
+          actions.append(controls);
           content.append(result, truncation, actions);
           const location = create("details");
           location.append(localizedText(create("summary"), "previewSummary"));
@@ -1421,8 +1405,8 @@ async function loadDocuments() {
 }
 
 async function importDocument(file, url = "") {
-  const threadId = chat.value, scope = connectorScope, selectedProvider = provider;
-  if (!file || documentBusy || !threadId || !await verifyConnection() || !activeSelection(threadId, scope, selectedProvider)) return;
+  const threadId = chat.value, scope = connectorScope;
+  if (!file || documentBusy || !threadId || !await verifyConnection() || !activeSelection(threadId, scope)) return;
   if (url) {
     try {
       const parsed = new URL(url);
@@ -1437,18 +1421,18 @@ async function importDocument(file, url = "") {
   status("document-status", msg("documentImporting"));
   try {
     const imported = await transferFile("documentBegin", { ...context(), threadId, url }, file, 50 * 1024 * 1024);
-    if (activeSelection(threadId, scope, selectedProvider)) {
+    if (activeSelection(threadId, scope)) {
       await loadDocuments();
-      status("document-status", msg(provider === "codex" && !imported.attached ? "attachRetry" : "documentImported"), imported.attached || provider === "claude" ? "success" : "error");
+      status("document-status", msg(!imported.attached ? "attachRetry" : "documentImported"), imported.attached ? "success" : "error");
     }
   } catch {
-    if (activeSelection(threadId, scope, selectedProvider)) status("document-status", msg("documentFailed"), "error");
+    if (activeSelection(threadId, scope)) status("document-status", msg("documentFailed"), "error");
   } finally { documentBusy = false; }
 }
 
 async function importCaptions() {
-  const threadId = chat.value, scope = connectorScope, selectedProvider = provider;
-  if (!activeSelection(threadId, scope, selectedProvider)) return;
+  const threadId = chat.value, scope = connectorScope;
+  if (!activeSelection(threadId, scope)) return;
   try {
     const [tab] = await chrome.tabs.query({ active: true, windowId: panelWindowId });
     if (!tab?.id || !/^https?:\/\//i.test(tab.url || "")) throw new Error();
@@ -1457,20 +1441,20 @@ async function importCaptions() {
     const [current] = await chrome.tabs.query({ active: true, windowId: panelWindowId });
     if (!data || current?.id !== tab.id || pageIdentity(data.url) !== pageIdentity(tab.url)
         || pageIdentity(current.url) !== pageIdentity(tab.url)) throw new Error();
-    if (!activeSelection(threadId, scope, selectedProvider)) return;
+    if (!activeSelection(threadId, scope)) return;
     await importDocument(new File([data.text], (data.title || "Captions") + ".vtt", { type: "text/vtt" }), data.url);
   } catch { status("document-status", msg("noCaptions"), "error"); }
 }
 
 async function backup(projectWide) {
-  const selected = chat.value, scope = connectorScope, selectedProvider = provider;
-  if (exporting || !selected || !await verifyConnection() || !activeSelection(selected, scope, selectedProvider)) return;
+  const selected = chat.value, scope = connectorScope;
+  if (exporting || !selected || !await verifyConnection() || !activeSelection(selected, scope)) return;
   const threadIds = projectWide ? (projects.get(project.value) ?? []).map(item => item.id) : [selected];
   exporting = true;
   status("source-action-status", msg("exportingChat"));
   try {
     const result = await host("backupExport", { threadIds, name: projectWide ? project.selectedOptions[0].textContent : selectedChatName() });
-    if (activeSelection(selected, scope, selectedProvider)) {
+    if (activeSelection(selected, scope)) {
       exportResult = result;
       revealButton.hidden = false;
       status("source-action-status", msg("backupDone"), "success");
@@ -1480,30 +1464,17 @@ async function backup(projectWide) {
 }
 
 async function restoreBackup(file) {
-  const threadId = chat.value, scope = connectorScope, selectedProvider = provider;
-  if (!file || exporting || !threadId || !await verifyConnection() || !activeSelection(threadId, scope, selectedProvider) || !confirm(t("backupConfirm"))) return;
+  const threadId = chat.value, scope = connectorScope;
+  if (!file || exporting || !threadId || !await verifyConnection() || !activeSelection(threadId, scope) || !confirm(t("backupConfirm"))) return;
   exporting = true;
   try {
     await transferFile("backupImportBegin", { ...context(), threadId }, file, 100 * 1024 * 1024);
-    if (activeSelection(threadId, scope, selectedProvider)) {
+    if (activeSelection(threadId, scope)) {
       await loadSources(true);
       status("source-action-status", msg("importDone"), "success");
     }
   } catch { status("source-action-status", msg("documentFailed"), "error"); }
   finally { exporting = false; }
-}
-
-async function createWorkspace() {
-  if (provider !== "claude" || !connected) return;
-  const projectName = prompt(t("workspaceProject"));
-  if (!projectName?.trim()) return;
-  const name = prompt(t("workspaceName"));
-  if (!name?.trim()) return;
-  try {
-    const row = await host("createWorkspace", { project: projectName.trim().slice(0, 500), name: name.trim().slice(0, 500) });
-    await chrome.storage.local.set({ claudelastProject: row.cwd, claudelastChat: row.id });
-    await loadChats();
-  } catch { status("chat-status", msg("connectorRequest"), "error"); }
 }
 
 function showDocuments() {
@@ -1553,8 +1524,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     sourceCache.clear();
     if (currentPage) { delete currentPage.summary; showOverview(currentPage); }
   }
-  if (changes.provider || changes.storageRevision) {
-    provider = changes.provider ? (changes.provider.newValue === "claude" ? "claude" : "codex") : provider;
+  if (changes.storageRevision) {
     connectorScope = null;
     connected = false;
     updateSummaryControls();
@@ -1626,8 +1596,7 @@ modelSelect.addEventListener("change", () => {
 element("retry-models").addEventListener("click", loadModels);
 project.addEventListener("change", () => {
   toggleSearch(false, "");
-  const prefix = provider === "claude" ? "claude" : "";
-  chrome.storage.local.set({ [prefix + "lastProject"]: project.value, [prefix + "lastChat"]: "" }).catch(() => {});
+  chrome.storage.local.set({ lastProject: project.value, lastChat: "" }).catch(() => {});
   status("save-status", "");
   status("summary-action-status", "");
   if (!element("sources").hidden) loadSources();
@@ -1636,8 +1605,7 @@ project.addEventListener("change", () => {
 chat.addEventListener("change", () => {
   const focusCompact = Boolean(chat.value) && document.activeElement === chat;
   if (chat.value) editingDestination = false;
-  const prefix = provider === "claude" ? "claude" : "";
-  chrome.storage.local.set({ [prefix + "lastProject"]: project.value, [prefix + "lastChat"]: chat.value }).catch(() => {});
+  chrome.storage.local.set({ lastProject: project.value, lastChat: chat.value }).catch(() => {});
   status("save-status", "");
   status("summary-action-status", "");
   updateSave();
@@ -1692,7 +1660,6 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 });
 element("documents-tab").addEventListener("click", showDocuments);
 element("refresh-documents").addEventListener("click", loadDocuments);
-element("create-workspace").addEventListener("click", createWorkspace);
 element("document-file").addEventListener("change", async event => {
   const [file] = event.target.files;
   await importDocument(file, element("document-url").value.trim());
@@ -1725,9 +1692,9 @@ setInterval(async () => {
   if (element("sources").hidden || !chat.value || sourceLoads.has(chat.value)) return;
   // Do not disturb an expanded preview or an actively focused source control.
   if (sourceControlsActive()) return;
-  const scope = connectorScope, sourceProvider = provider, threadId = chat.value;
-  const cached = await cachedSources(threadId, scope, sourceProvider);
-  if (!activeSelection(threadId, scope, sourceProvider) || sourceControlsActive()) return;
+  const scope = connectorScope, threadId = chat.value;
+  const cached = await cachedSources(threadId, scope);
+  if (!activeSelection(threadId, scope) || sourceControlsActive()) return;
   if (!cached || Date.now() - cached.updatedAt >= 300_000 ||
       JSON.stringify(displayedSources) !== JSON.stringify(cached.sources)) {
     await loadSources(false, true, true);
@@ -1738,7 +1705,6 @@ document.addEventListener("visibilitychange", () => {
 });
 const preferences = await chrome.storage.local.get(null).catch(() => ({}));
 language = normalizeLanguage(preferences.interfaceLanguage);
-provider = preferences.provider === "claude" ? "claude" : "codex";
 cacheEnabled = preferences.persistCache !== false;
 element("summary-mode").value = ["quick", "deep", "technical", "study", "custom"].includes(preferences.summaryMode) ? preferences.summaryMode : "deep";
 element("summary-language").value = ["zh", "en", "original"].includes(preferences.summaryLanguage) ? preferences.summaryLanguage : language;

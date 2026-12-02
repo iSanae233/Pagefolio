@@ -37,10 +37,11 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
         if(delay===60000) window.pagefolioTestSourceTimer=fn;
         return interval(fn,delay,...args);
       };
-      const prefs={interfaceLanguage:"en", summaryLanguage:"en", lastProject:"/work/example", lastChat:chatId, lastSummaryModel:"demo"};
+      const prefs={provider:"claude",claudelastProject:"Legacy",claudelastChat:"legacy",interfaceLanguage:"en", summaryLanguage:"en", lastProject:"/work/example", lastChat:chatId, lastSummaryModel:"demo"};
       function response(action, args) {
+        if(args.provider && args.provider !== "codex") throw new Error("Legacy provider must not be requested");
         const scope=localStorage.getItem("scope")||"account-A";
-        if(action==="getCapabilities") return {version:"1.0.0",scope:scope==="unknown"?null:scope,readSession:true,summaryAvailable:scope!=="ineligible"&&localStorage.getItem("summaryEligible")!=="false",pdf:true,ocr:true};
+        if(action==="getCapabilities") return {version:"1.1.0",scope:scope==="unknown"?null:scope,readSession:true,summaryAvailable:scope!=="ineligible"&&localStorage.getItem("summaryEligible")!=="false",pdf:true,ocr:true};
         if(action==="listChats") return {threads:[{id:chatId,name:"Example chat",cwd:"/work/example"}],nextCursor:null};
         if(action==="listSummaryModels") return {models:[{id:"demo",name:"Demo model"}],nextCursor:null};
         if(action==="listNativeSources") return {sources:[],nextCursor:null};
@@ -80,6 +81,8 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     page.on("pageerror",error=>errors.push(String(error)));
     await page.goto("https://pagefolio.test/panel.html");
     await page.getByText("Connected",{exact:true}).waitFor();
+    assert.equal(await page.locator("#chat").inputValue(),chatId);
+    assert.equal(await page.locator("#create-workspace").count(),0);
     await page.getByRole("button",{name:"AI summary",exact:true}).click();
     await page.getByRole("button",{name:"Summarize",exact:true}).click();
     await page.getByText("A cached summary.",{exact:true}).waitFor();
@@ -176,6 +179,7 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     await page.evaluate(()=>localStorage.setItem("scope","account-B"));
     await page.goto("https://pagefolio.test/settings.html");
     await page.getByRole("heading",{name:"AI settings"}).waitFor();
+    assert.equal(await page.locator("#provider").count(),0);
     await page.evaluate(()=>localStorage.setItem("summaryEligible","false"));
     await page.reload();
     await page.locator("#model-capability-warning").waitFor({state:"visible"});

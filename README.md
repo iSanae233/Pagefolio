@@ -2,7 +2,7 @@
 
 ![Pagefolio icon](extension/icons/128.png)
 
-**A local-first reading and research companion for your AI workspace.**
+**A local-first reading and research companion for Codex.**
 
 English · [简体中文](README.zh-CN.md)
 
@@ -10,7 +10,7 @@ English · [简体中文](README.zh-CN.md)
 
 Pagefolio is a Chrome side panel extension for macOS that brings web reading, AI summaries, and research materials into one workspace. Capture a webpage, explore its key ideas, highlight relevant passages, and save the source to a selected Codex project and chat.
 
-Pagefolio also provides a separate local library that Claude Desktop can read through MCP. Your saved materials remain accessible as local files, independently of the extension.
+Your saved materials remain accessible as local files, independently of the extension.
 
 No separate Pagefolio subscription or hosted backend is required. Optional AI summaries use your existing Codex account, subject to model availability and usage limits.
 
@@ -24,7 +24,6 @@ No separate Pagefolio subscription or hosted backend is required. Optional AI su
 | **Local documents** | Import PDF files, images for OCR, and SRT/VTT subtitles. Extract loaded video text tracks where available, preview content, and generate summaries. |
 | **Persistent cache** | Reuse summaries and source indexes without repeatedly reading the same material. Manually refresh or clear the cache. |
 | **Local data and portability** | Keep snapshots and notes in a user-selected folder. Export Markdown archives, back up chats or projects, and restore materials. |
-| **Claude Desktop** | Read saved materials in a separate local library through a read-only MCP server. |
 | **Settings** | English and Simplified Chinese interfaces, light/dark/system themes, model preferences, connection settings, and storage controls. |
 
 ## Getting started
@@ -56,7 +55,7 @@ A signed CRX may also be distributed with a release. Whether direct CRX installa
 
 ### Upgrade
 
-For an unpacked installation, keep the existing extension directory, update its contents, and select **Reload** in Chrome's extension manager. Run the registration command again to update the local connector. The installed connector version is displayed in Pagefolio Settings.
+For an unpacked installation, keep the existing extension directory, update its contents, and select **Reload** in Chrome's extension manager. Run the registration command again to update the local connector. The installed connector version is displayed in Pagefolio Settings. Version 1.1.0 uses Codex exclusively; existing Codex selections, caches, snapshots and exports are retained. Legacy standalone-library material is left untouched.
 
 ## How it works
 
@@ -76,18 +75,6 @@ The Documents tab is separate from web Sources. Select a destination and import 
 - **Subtitles:** Import SRT/VTT files or capture text tracks already loaded in an authorized browser tab. Pagefolio does not download remote subtitles, and some video players do not expose their captions as standard text tracks.
 
 Imported materials can be previewed and summarized, and their originals remain accessible locally. Codex attachment presentation depends on the installed desktop version.
-
-## Claude Desktop
-
-Pagefolio's Claude connection is an independent local library, not a bridge into Claude's native chat history.
-
-1. In Pagefolio Settings, select the **Claude local library** connection.
-2. Create a workspace and save web or document materials to it.
-3. Install the release's `Pagefolio-Claude-v1.0.0.mcpb` bundle in Claude Desktop.
-
-The MCP server exposes three read-only tools: `list_workspaces`, `search_materials`, and `read_material`. It does not access Codex chats or create native Claude chat attachments.
-
-The local library and MCP protocol have been tested; installation and integration in the actual Claude Desktop client have not yet been verified.
 
 ## Privacy and data ownership
 
@@ -114,8 +101,7 @@ Pagefolio uses Manifest V3, JavaScript, Python, and native macOS frameworks.
 
 ```text
 extension/   Chrome side panel, capture, cache, and settings
-native/      Native messaging connector, document extraction, and MCP server
-claude/      Claude Desktop extension manifest
+native/      Native messaging connector and document extraction
 tests/       Browser and native regression tests
 scripts/     Release packaging and integrity checks
 ```
@@ -131,7 +117,7 @@ Browser tests use an isolated Chrome instance with synthetic content and mocked 
 
 ### Continuous integration
 
-[GitHub Actions](https://github.com/iSanae233/Pagefolio/actions/workflows/ci.yml) runs on pushes to `main`, pull requests, version tags, and manual runs. It checks JavaScript and Python syntax, compiles the macOS PDF/OCR helper, runs Chrome and native/media regression tests, and uploads unsigned ZIP and MCPB packages with SHA-256 checksums and the source commit.
+[GitHub Actions](https://github.com/iSanae233/Pagefolio/actions/workflows/ci.yml) runs on pushes to `main`, pull requests, version tags, and manual runs. It checks JavaScript and Python syntax, compiles the macOS PDF/OCR helper, runs Chrome and native/media regression tests, and uploads an unsigned ZIP package with SHA-256 checksums and the source commit.
 
 Download the CI artifact from a successful workflow run. The `-ci` archives are test builds, not signed or manually security-reviewed releases. To reproduce them from a clean checkout:
 
@@ -143,6 +129,6 @@ Signed CRX release packaging remains local and requires a complete manual securi
 
 ## Project status
 
-Pagefolio v1.0.0 currently targets macOS and Chrome. Codex integration relies on the locally installed desktop application; compatibility may change as its interfaces evolve. Other operating systems and native Claude chat integration are not currently supported.
+Pagefolio v1.1.0 targets macOS, Chrome, and Codex. Codex integration relies on the locally installed desktop application; compatibility may change as its interfaces evolve. Other operating systems and AI application integrations are not currently supported.
 
-Pagefolio is an independent project and is not affiliated with OpenAI, Anthropic, or Google.
+Pagefolio is an independent project and is not affiliated with OpenAI or Google.

@@ -8,7 +8,7 @@ let language = "zh";
 let preferences = {};
 let generation = 0;
 const defaults = {
-  interfaceLanguage: "zh", provider: "codex", theme: "system", summaryMode: "deep",
+  interfaceLanguage: "zh", theme: "system", summaryMode: "deep",
   summaryLanguage: "zh", summaryInstruction: "", persistCache: true, lastSummaryModel: "",
 };
 
@@ -23,7 +23,6 @@ function update() {
     else field.value = value ?? "";
   }
   document.getElementById("instruction-row").hidden = preferences.summaryMode !== "custom";
-  document.getElementById("claude-hint").hidden = preferences.provider !== "claude";
 }
 
 function feedback(key, error = false) {
@@ -32,7 +31,7 @@ function feedback(key, error = false) {
 }
 
 async function request(action, args = {}) {
-  const response = await chrome.runtime.sendNativeMessage("local.pagefolio.codex", { action, provider: preferences.provider, ...args });
+  const response = await chrome.runtime.sendNativeMessage("local.pagefolio.codex", { action, ...args });
   if (!response?.ok) throw new Error("Connection failed");
   return response.data;
 }
@@ -52,10 +51,9 @@ async function refreshConnection() {
     if (current !== generation) return;
     version.textContent = info.version || t("connectorUpgrade");
     document.getElementById("storage-path").textContent = info.libraryPath || "";
-    if (info.version !== "1.0.0") return feedback("connectorUpgrade", true);
+    if (info.version !== "1.1.0") return feedback("connectorUpgrade", true);
     storage.disabled = false;
     models.replaceChildren(new Option(t("chooseModel"), ""));
-    if (preferences.provider !== "codex") return;
     if (info.summaryAvailable !== true) {
       warning.hidden = false;
       models.setAttribute("aria-describedby", warning.id);
@@ -105,7 +103,6 @@ for (const field of fields) {
       if (key === "persistCache" && !value) await resetCache();
       preferences[key] = value;
       update();
-      if (key === "provider") refreshConnection();
       feedback("settingsSaved");
     } catch {
       update();

@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from package import ROOT, build_archives, checksums, fingerprint, package_version, tracked_files
+from package import ROOT, build_archive, checksums, fingerprint, package_version, tracked_files
 
 
 def main():
@@ -25,7 +25,7 @@ def main():
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="pagefolio-ci-", dir=destination.parent) as folder:
         stage = Path(folder)
-        artifacts = build_archives(stage, frozen, version, suffix="-ci")
+        artifacts = [build_archive(stage, frozen, version, suffix="-ci")]
         (stage / "BUILD-INFO.txt").write_text(
             f"Pagefolio {version} (unsigned CI build)\nCommit: {commit}\n"
             f"Source fingerprint: {fingerprint(frozen)}\n"
@@ -37,7 +37,7 @@ def main():
         destination.mkdir()
         for name in [*artifacts, "SHA256SUMS.txt"]:
             shutil.move(stage / name, destination / name)
-    print(f"Built {version} CI archives from {commit}")
+    print(f"Built {version} CI archive from {commit}")
 
 
 if __name__ == "__main__":

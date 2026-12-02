@@ -16,14 +16,12 @@ import sys
 import tempfile
 import time
 import zipfile
-import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION = "1.0.0"
-_provider = "codex"
+VERSION = "1.1.0"
 CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 LIBRARY = Path.home() / "Documents" / "Pagefolio Sources"
 EXPORTS = Path.home() / "Documents" / "Pagefolio Exports"
@@ -254,8 +252,6 @@ def identity_scope(identity):
 
 
 def account_state():
-    if _provider == "claude":
-        return local_scope(), False
     try:
         account = rpc("account/read", {})
         identity = codex_account_identity(account)
@@ -283,7 +279,7 @@ def capabilities():
     return {"version": VERSION, "scope": scope, "summaryAvailable": can_summarize, "readSession": True,
             "pdf": extractor_path().is_file(), "ocr": extractor_path().is_file(),
             "libraryPath": str(LIBRARY), "exportsPath": str(EXPORTS),
-            "claude": True, "removeAttachment": True, "documentLink": True}
+            "removeAttachment": True, "documentLink": True}
 
 
 def check_scope(expected):
@@ -330,9 +326,8 @@ def list_chat_page(search, cursor=None):
 
 
 def directory(thread):
-    base = local_root() if _provider == "claude" else LIBRARY
-    folder = base / thread_id(thread)
-    if LIBRARY.is_symlink() or base.is_symlink() or folder.is_symlink():
+    folder = LIBRARY / thread_id(thread)
+    if LIBRARY.is_symlink() or folder.is_symlink():
         raise RequestError("资料目录无效。")
     return folder
 
@@ -754,9 +749,6 @@ def write_snapshot(folder, destination, entry, text, replace=False):
 
 
 def attach_snapshot(thread, record, destination, result):
-    if _provider == "claude":
-        result["attached"] = False
-        return
     try:
         rpc("thread/attachment/add", {
             "threadId": thread_id(thread),
@@ -1058,12 +1050,6 @@ def choose_storage():
     return {"libraryPath": str(LIBRARY), "exportsPath": str(EXPORTS)}
 
 
-def local_root():
-    if LIBRARY.is_symlink():
-        raise RequestError("资料目录无效。")
-    return LIBRARY / "Claude"
-
-
 def safe_directory(path):
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     if path.is_symlink() or not path.is_dir():
@@ -1089,53 +1075,15 @@ def atomic_json(destination, data):
     atomic_bytes(destination, json.dumps(data, ensure_ascii=False).encode("utf-8") + b"\n")
 
 
-def local_scope():
-    return hashlib.sha256(("claude:" + str(LIBRARY)).encode()).hexdigest()
-
-
-def local_chats(search=""):
-    root = safe_directory(local_root())
-    chats = []
-    for folder in root.iterdir():
-        if not UUID.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
-            continue
-        try:
-            with open_archive(folder / "workspace.json") as stream:
-                item = json.loads(stream.read(16_000))
-            name = string(item["name"], "聊天名称", 500)
-            project = string(item["project"], "项目名称", 500)
-            if search.casefold() not in name.casefold():
-                continue
-            chats.append({"id": folder.name, "name": name, "cwd": "Claude/" + project})
-        except (OSError, ValueError, KeyError, RequestError):
-            continue
-    return sorted(chats, key=lambda item: (item["cwd"], item["name"], item["id"]))
-
-
-def create_workspace(request):
-    project = string(request.get("project"), "项目名称", 500).strip()
-    name = string(request.get("name"), "聊天名称", 500).strip()
-    identifier = str(uuid.uuid4())
-    folder = safe_directory(safe_directory(local_root()) / identifier)
-    atomic_json(folder / "workspace.json", {"project": project, "name": name})
-    return {"id": identifier, "name": name, "cwd": "Claude/" + project}
-
-
 def require_destination(value):
-    thread = thread_id(value)
-    if _provider == "claude":
-        if not any(item["id"] == thread for item in local_chats()):
-            raise RequestError("本地资料工作区不存在。")
-        return thread
-    return verify_thread(thread)
+    return verify_thread(thread_id(value))
 
 
-def configure_provider(request):
-    global _provider
-    provider = request.get("provider", "codex")
-    if provider not in ("codex", "claude"):
-        raise RequestError("连接器类型无效。")
-    _provider = provider
+def validate_connector(request):
+    # Old Codex clients may still include provider. Never reinterpret a
+    # request for a removed provider as a Codex operation.
+    if request.get("provider", "codex") != "codex":
+        raise RequestError("此版本仅支持 Codex，请更新浏览器扩展。")
 
 
 def edit_source(request):
@@ -1162,8 +1110,6 @@ def edit_source(request):
 
 
 def unlink_source(request):
-    if _provider != "codex":
-        raise RequestError("本地资料无需 Chat 关联。")
     thread = require_destination(request.get("threadId"))
     path = snapshot_file(thread, request.get("snapshotId"))
     source = read_source(path)
@@ -1328,9 +1274,6 @@ def subtitle_sections(path):
 
 
 def link_document(thread, folder, entry, scope):
-    if _provider != "codex":
-        entry["attached"] = False
-        return
     check_scope(scope)
     payload = {"title": entry["title"], "snapshotPath": str(folder / "material.json"), "materialKind": entry["kind"]}
     if entry.get("url"):
@@ -1462,10 +1405,10 @@ def read_session(stream, sink, opening):
                     return
                 if request.get("action") not in allowed:
                     raise RequestError("读取会话请求无效。")
-                # The connection is bound to the opening account and provider.
-                request["scope"] = opening.get("scope")
-                request["provider"] = "codex"
+                # The connection is bound to the opening account.
                 try:
+                    validate_connector(request)
+                    request["scope"] = opening.get("scope")
                     write_response(sink, {"ok": True, "data": dispatch(request)})
                 except (RequestError, OSError, ValueError, subprocess.SubprocessError) as exc:
                     write_response(sink, {"ok": False, "error": str(exc) if isinstance(exc, RequestError) else "读取资料失败。"})
@@ -1500,7 +1443,7 @@ def imported_links(thread):
 
 def backup_export(request):
     global _read_request
-    if _provider == "codex" and _read_request is None:
+    if _read_request is None:
         with app_server() as api:
             _read_request = api
             _read_threads.clear()
@@ -1577,9 +1520,8 @@ def backup_export(request):
                             add(markdown, ("# " + markdown_text(entry["title"]) + "\n\n" + fenced_text(entry.get("summary", "")) + "\n\n" + content).encode())
                             header.append(f"- [{markdown_text(entry['title'])}]({markdown})")
                     links = imported_links(thread)
-                    if _provider == "codex":
-                        links.extend(all_pages(lambda cursor: list_native_source_page(thread, cursor, True)))
-                        links.extend(all_pages(lambda cursor: list_provided_source_batch(thread, cursor)))
+                    links.extend(all_pages(lambda cursor: list_native_source_page(thread, cursor, True)))
+                    links.extend(all_pages(lambda cursor: list_provided_source_batch(thread, cursor)))
                     link_index = collect_links(links)
                     add(prefix + "links.json", json.dumps([{"url": url, "title": title} for url, title in link_index.items()], ensure_ascii=False).encode())
                     header.extend(f"- [{markdown_text(title or url)}]({markdown_destination(url)})" for url, title in link_index.items())
@@ -1749,21 +1691,16 @@ def import_backup(request, file):
 def dispatch(request):
     if not isinstance(request, dict):
         raise RequestError("无效的本地连接器请求。")
-    configure_provider(request)
+    validate_connector(request)
     action = request.get("action")
     if action == "getCapabilities":
         return capabilities()
     if action == "chooseStorage":
         return choose_storage()
     check_scope(request.get("scope"))
-    if action in ("saveSource", "saveExcerpt", "readSnapshot", "openSnapshot", "retryAttachment", "openChat", "listSources", "listNativeSources", "listProvidedSources", "exportChat") and request.get("threadId") and ("scope" in request or _provider == "claude"):
-        require_destination(request["threadId"])
-    if action == "createWorkspace" and _provider == "claude":
-        return create_workspace(request)
+    if action in ("saveSource", "saveExcerpt", "readSnapshot", "openSnapshot", "retryAttachment", "openChat", "listSources", "listNativeSources", "listProvidedSources", "exportChat"):
+        require_destination(request.get("threadId"))
     if action == "listChats":
-        if _provider == "claude":
-            chats = local_chats(string(request.get("search", ""), "搜索词", 100, allow_empty=True))
-            return {"threads": chats, "nextCursor": None} if request.get("paged") else chats
         search = string(request.get("search", ""), "搜索词", 100, allow_empty=True)
         if request.get("paged") is True:
             cursor = request.get("cursor")
@@ -1795,12 +1732,8 @@ def dispatch(request):
             return list_source_page(request.get("threadId"), request.get("cursor"))
         return list_source_page(request.get("threadId"), limit=100)["sources"]
     if action == "listNativeSources":
-        if _provider == "claude":
-            return {"sources": [], "nextCursor": None}
         return list_native_source_page(request.get("threadId"), request.get("cursor"), request.get("linksOnly") is True)
     if action == "listProvidedSources":
-        if _provider == "claude":
-            return {"sources": [], "nextCursor": None}
         if request.get("batch") is True:
             # Validate before passing the cursor to the shared pagination loop.
             thread = thread_id(request.get("threadId"))
@@ -1810,12 +1743,8 @@ def dispatch(request):
             return list_provided_source_batch(thread, cursor)
         return list_provided_source_page(request.get("threadId"), request.get("cursor"))
     if action == "listSummaryModels":
-        if _provider == "claude":
-            return {"models": [], "nextCursor": None}
         return summary_models(request.get("cursor"))
     if action == "summarize":
-        if _provider != "codex":
-            raise RequestError("请在 Claude 中使用本地 MCP 读取资料。")
         result = summarize(request)
         check_scope(request.get("scope"))
         return result
@@ -1841,8 +1770,6 @@ def dispatch(request):
     if action == "revealExport":
         return reveal_export(request.get("name"))
     if action == "openChat":
-        if _provider != "codex":
-            raise RequestError("请在 Claude 中打开本地 MCP。")
         link = "codex://threads/" + thread_id(request.get("threadId"))
         subprocess.run(["/usr/bin/open", link], check=True, capture_output=True, timeout=6)
         return None
@@ -1872,7 +1799,7 @@ def read_frame(stream, remaining=None):
 
 
 def export_stream(stream, request, opening_bytes):
-    thread = require_destination(request.get("threadId")) if "scope" in request or _provider == "claude" else thread_id(request.get("threadId"))
+    thread = require_destination(request.get("threadId"))
     chat_name = string(request.get("chatName", ""), "聊天名称", 500, allow_empty=True)
     links = []
     remaining = MAX_EXPORT_BYTES - opening_bytes
@@ -1901,7 +1828,7 @@ def main():
         request, consumed = read_frame(source)
         if request is None:
             return
-        configure_provider(request)
+        validate_connector(request)
         action = request.get("action")
         if action == "readSessionBegin":
             read_session(source, sink, request)

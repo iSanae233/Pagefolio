@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Package the exact reviewed Pagefolio tree using Chrome's CRX signing tool."""
 import argparse
+import ast
 import hashlib
 import json
 import re
@@ -44,7 +45,7 @@ def zip_bytes(destination, files):
 
 
 def package_version(frozen):
-    manifests = ("extension/manifest.json", "claude/manifest.json", "package.json", "package-lock.json")
+    manifests = ("extension/manifest.json", "package.json", "package-lock.json")
     versions = [json.loads(frozen[Path(name)])["version"] for name in manifests]
     version = versions[0]
     if not isinstance(version, str) or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
@@ -54,25 +55,22 @@ def package_version(frozen):
     lock_root = json.loads(frozen[Path("package-lock.json")])["packages"][""]
     if lock_root["version"] != version:
         raise ValueError("Package-lock root version does not match")
+    tree = ast.parse(frozen[Path("native/host.py")])
+    host_versions = [node.value.value for node in tree.body
+                     if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                     and any(isinstance(target, ast.Name) and target.id == "VERSION" for target in node.targets)]
+    if host_versions != [version]:
+        raise ValueError("Native connector version does not match")
     return version
 
 
-def build_archives(stage, frozen, version, suffix=""):
-    extension = {str(path.relative_to("extension")): content for path, content in frozen.items()
-                 if path.parts[0] == "extension"}
-    mcp = {"manifest.json": frozen[Path("claude/manifest.json")],
-           "icon.png": extension["icons/128.png"],
-           "server/mcp_server.py": frozen[Path("native/mcp_server.py")],
-           "server/host.py": frozen[Path("native/host.py")]}
-    mcp_name = f"Pagefolio-Claude-v{version}{suffix}.mcpb"
+def build_archive(stage, frozen, version, suffix=""):
     zip_name = f"Pagefolio-v{version}{suffix}.zip"
-    zip_bytes(stage / mcp_name, mcp)
     documentation = {"README.md", "README.zh-CN.md", "CHANGELOG.md", "LICENSE", "LICENSE.md"}
     full = {str(path): content for path, content in frozen.items()
             if path.parts[0] in ("extension", "native") or str(path) in documentation}
-    full[mcp_name] = (stage / mcp_name).read_bytes()
     zip_bytes(stage / zip_name, full)
-    return [zip_name, mcp_name]
+    return zip_name
 
 
 def checksums(destination, artifacts):
@@ -165,7 +163,7 @@ def main():
             # Chrome may add generated package metadata; every audited extension file must match.
             for filename, content in extension.items():
                 assert archive.read(filename) == content
-        artifacts = build_archives(stage, frozen, version)
+        artifacts = [build_archive(stage, frozen, version)]
         crx_name = f"Pagefolio-v{version}.crx"
         crx.rename(stage / crx_name)
         artifacts.append(crx_name)

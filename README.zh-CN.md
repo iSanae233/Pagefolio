@@ -4,13 +4,13 @@
 
 [English](README.md) · 简体中文
 
-**让浏览器中的阅读资料，成为 AI 工作空间中可持续使用的知识。**
+**让浏览器中的阅读资料，成为 Codex 工作空间中可持续使用的知识。**
 
-Pagefolio 是一个面向 macOS 的本地优先 Chrome 浏览器扩展，在侧栏中阅读网页、提取信息、生成 AI 摘要，并将资料保存到选中的 Codex Project 和 Chat。它也提供独立的 Claude 本地资料库，可通过只读 MCP 接口读取。
+Pagefolio 是一个面向 macOS 的本地优先 Chrome 浏览器扩展，在侧栏中阅读网页、提取信息、生成 AI 摘要，并将资料保存到选中的 Codex Project 和 Chat。
 
 不需要 Pagefolio 专用的云端服务或独立订阅。网页与文档的本地提取不调用远程模型；AI 摘要使用当前 Codex 账号，遵循其模型可用性与使用额度。Pagefolio 将摘要、摘录和本地快照保存在你控制的文件夹中，并支持导出与恢复。
 
-> Pagefolio 是独立项目，与 OpenAI、Anthropic 或 Google 无隶属关系。当前版本为 v1.0.0。
+> Pagefolio 是独立项目，与 OpenAI 或 Google 无隶属关系。当前版本为 v1.1.0。
 
 ## 安装与升级
 
@@ -25,7 +25,7 @@ Pagefolio 是一个面向 macOS 的本地优先 Chrome 浏览器扩展，在侧�
 
 3. 在普通网页点击 Pagefolio 工具栏图标，授予该标签页读取权限。侧栏会提供读取、摘要和保存操作。
 
-已有解压安装时，保留原扩展目录，替换其中的文件，再点「重新加载」。升级本地连接器也要重新执行第 2 步。Settings 中可查看连接器版本。CRX 采用既有签名密钥打包，是否允许直接安装取决于 Chrome 的安装策略，必要时使用 ZIP 解压安装。若使用不同的扩展 ID，请重新注册实际 ID。
+已有解压安装时，保留原扩展目录，替换其中的文件，再点「重新加载」。v1.1.0 专注 Codex，原有 Codex 选择、缓存、快照和导出文件均保留，旧版独立资料库也不会被删除。升级本地连接器也要重新执行第 2 步。Settings 中可查看连接器版本。CRX 采用既有签名密钥打包，是否允许直接安装取决于 Chrome 的安装策略，必要时使用 ZIP 解压安装。若使用不同的扩展 ID，请重新注册实际 ID。
 
 连接器通过标准输入输出通信，不需要常驻服务器。注册脚本安装本地 Host，编译可选 PDF/OCR 解析器，并按实际扩展 ID 限制来源。原始签名私钥不包含在发布包。
 
@@ -45,12 +45,6 @@ Pagefolio 是一个面向 macOS 的本地优先 Chrome 浏览器扩展，在侧�
 - 图片：使用本机 Vision OCR（macOS 13+ 中英文，旧系统英文）。文件内容仅在本机提取。
 - 字幕：导入本地 SRT/VTT，或点击「读取已加载字幕」获取授权标签页中已加载的 HTML 视频文字轨。不会自动抓取远程字幕。某些视频平台的自定义字幕不提供浏览器文字轨，可手动导入。
 - 可预览提取内容、生成 AI 摘要、打开原文件。Codex 连接尝试登记本地资料关联，失败时保留本地文件，可重试。实际 Codex 界面展示方式取决于桌面版本。
-
-## Claude Desktop
-
-在 Settings > Connections 选择 Claude 本地资料区，在侧栏创建资料工作区后保存网页和文件。将 `Pagefolio-Claude-v1.0.0.mcpb` 安装到 Claude Desktop 的本地扩展管理界面。
-
-MCP 工具提供本地工作区列表、资料搜索和读取，不访问 Codex 聊天数据，也不直接创建 Claude 的原生聊天关联。模型分析由 Claude 发起。Claude Desktop 本机安装是独立步骤，协议测试不代表实际 Desktop UI 已验证。
 
 ## 导出、导入与存储
 
@@ -74,7 +68,7 @@ npm test
 
 使用已安装的 Google Chrome；可设置 `CHROME_BINARY` 指定 Chrome。测试使用合成网页、独立临时浏览器和临时资料，不写入真实聊天。媒体测试需设置 `PAGEFOLIO_EXTRACTOR` 指向编译后的本地解析器，并可用 `PAGEFOLIO_OCR_FIXTURE` 指定合成图片。
 
-[GitHub Actions](https://github.com/iSanae233/Pagefolio/actions/workflows/ci.yml) 在 main 推送、Pull Request、版本标签和手动触发时执行语法检查、Chrome 回归、PDF/OCR 编译及 Python 测试。检查通过后自动上传带 SHA-256 校验与源码提交信息的 ZIP 和 MCPB 测试包。
+[GitHub Actions](https://github.com/iSanae233/Pagefolio/actions/workflows/ci.yml) 在 main 推送、Pull Request、版本标签和手动触发时执行语法检查、Chrome 回归、PDF/OCR 编译及 Python 测试。检查通过后自动上传带 SHA-256 校验与源码提交信息的 ZIP 测试包。
 
 可从 Actions 成功运行记录下载 `-ci` 包，也可在干净的 Git 工作区执行：
 

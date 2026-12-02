@@ -39,7 +39,7 @@ export function connectReader(scope) {
     }
   });
   return {
-    ready: request({ action: "readSessionBegin", scope, provider: "codex" }),
+    ready: request({ action: "readSessionBegin", scope }),
     request,
     close() {
       if (!closed) {

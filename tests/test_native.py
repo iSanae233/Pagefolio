@@ -1,9 +1,11 @@
+from contextlib import nullcontext
 import importlib.util
 import io
 import json
 import struct
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,22 +14,59 @@ host = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(host)
 
 
-class LocalLibraryTests(unittest.TestCase):
+class CodexLibraryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.old = host.LIBRARY, host.EXPORTS, host._provider
+        self.old = host.LIBRARY, host.EXPORTS
         host.LIBRARY = self.root / "Sources"
         host.EXPORTS = self.root / "Exports"
-        host._provider = "claude"
-        self.workspace = host.create_workspace({"project": "Study", "name": "Reference"})
-        self.thread = self.workspace["id"]
-        self.scope = host.local_scope()
-        self.context = {"provider": "claude", "scope": self.scope, "threadId": self.thread}
+        self.addCleanup(self.restore_paths)
+        self.chats = []
+        self.attachments = {}
+        self.fail_attachment = False
+        self.account = {"account": {"type": "chatgpt"}, "userId": "fixture-user",
+                        "workspaceRouting": {"chatgptAccountId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                                             "backendOrigin": "https://example.test"}}
+        rpc_patch = patch.object(host, "rpc", side_effect=self.fake_rpc)
+        rpc_patch.start()
+        self.addCleanup(rpc_patch.stop)
+        server_patch = patch.object(host, "app_server", side_effect=lambda **kwargs: nullcontext(self.fake_rpc))
+        server_patch.start()
+        self.addCleanup(server_patch.stop)
+        self.thread = self.add_chat("Study", "Reference")
+        self.scope = host.account_scope()
+        self.context = {"scope": self.scope, "threadId": self.thread}
 
-    def tearDown(self):
-        host.LIBRARY, host.EXPORTS, host._provider = self.old
-        self.temp.cleanup()
+    def restore_paths(self):
+        host.LIBRARY, host.EXPORTS = self.old
+
+    def add_chat(self, project, name):
+        thread = str(uuid.uuid4())
+        self.chats.append({"id": thread, "name": name, "cwd": "/work/" + project})
+        self.attachments[thread] = {}
+        return thread
+
+    def fake_rpc(self, method, params):
+        if method == "account/read":
+            return self.account
+        if method == "thread/list":
+            self.assertTrue(params["currentAccountOnly"])
+            return {"data": self.chats, "nextCursor": None}
+        if method == "thread/attachment/add":
+            if self.fail_attachment:
+                raise host.RequestError("Fixture attachment unavailable")
+            self.attachments[params["threadId"]][params["identityKey"]] = params.copy()
+            return {}
+        if method == "thread/attachment/remove":
+            self.attachments[params["threadId"]].pop(params["identityKey"], None)
+            return {}
+        if method == "thread/attachment/list":
+            return {"data": list(self.attachments[params["threadId"]].values()), "nextCursor": None}
+        if method == "thread/items/list":
+            return {"data": [], "nextCursor": None}
+        self.fail(f"Unexpected RPC: {method}")
 
     def call(self, action, **values):
         return host.dispatch({"action": action, **self.context, **values})
@@ -40,14 +79,14 @@ class LocalLibraryTests(unittest.TestCase):
 
     def test_read_edit_backup_restore(self):
         saved = self.save_page()
-        self.assertFalse(saved["attached"])
+        self.assertTrue(saved["attached"])
         identifier = saved["snapshotId"]
         self.call("editSource", snapshotId=identifier, favorite=True, note="Read later")
         preview = self.call("readSnapshot", snapshotId=identifier)
         self.assertEqual(preview["note"], "Read later")
         rows = self.call("listSources", paged=True)["sources"]
         self.assertTrue(rows[0]["favorite"])
-        second = host.create_workspace({"project": "Study", "name": "Restored"})["id"]
+        second = self.add_chat("Study", "Restored")
         backup = self.call("backupExport", threadIds=[self.thread], name="Study project")
         response = host.import_backup({**self.context, "threadId": second}, Path(backup["path"]))
         self.assertEqual(response["imported"], 1)
@@ -65,7 +104,7 @@ class LocalLibraryTests(unittest.TestCase):
                   overview={"lead":["A readable caption."],"sections":[]})
         self.assertIn("A readable caption.", self.call("readDocument", documentId=entry["id"])["summary"])
         backup = self.call("backupExport", threadIds=[self.thread], name="Study")
-        other = host.create_workspace({"project": "Study", "name": "New"})["id"]
+        other = self.add_chat("Study", "New")
         self.assertEqual(host.import_backup({**self.context, "threadId": other}, Path(backup["path"]))["imported"], 1)
         self.assertEqual(host.document_metadata(host.document_path(other, entry["id"]))["sections"][0]["label"], "00:00:02.000 --> 00:00:04.000")
 
@@ -88,23 +127,32 @@ class LocalLibraryTests(unittest.TestCase):
         with self.assertRaises(host.RequestError):
             self.call("listSources", scope=None)
 
-    def test_mcp_workspace_protocol(self):
-        identifier = self.save_page()["snapshotId"]
-        spec = importlib.util.spec_from_file_location("pagefolio_mcp", Path(__file__).resolve().parents[1] / "native/mcp_server.py")
-        mcp = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mcp)
-        old = mcp.host.LIBRARY
-        mcp.host.LIBRARY = host.LIBRARY
-        with patch.object(mcp.host, "load_storage", lambda: None):
-            initialized = mcp.handle({"method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
-            self.assertEqual(initialized["protocolVersion"], "2025-06-18")
-            workspaces = mcp.call_tool("list_workspaces", {})
-            self.assertEqual(workspaces["workspaces"][0]["id"], self.thread)
-            records = mcp.call_tool("search_materials", {"workspaceId": self.thread, "query": "example"})
-            self.assertEqual(records["materials"][0]["id"], identifier)
-            record = mcp.call_tool("read_material", {"workspaceId": self.thread, "materialId": identifier})
-            self.assertIn("Example text.", record["text"])
-        mcp.host.LIBRARY = old
+    def test_codex_sources_attachment_retry_unlink(self):
+        self.fail_attachment = True
+        saved = self.save_page()
+        identifier = saved["snapshotId"]
+        self.assertFalse(saved["attached"])
+        self.assertEqual(self.call("listSources", paged=True)["sources"][0]["snapshotId"], identifier)
+        self.fail_attachment = False
+        self.assertTrue(self.call("retryAttachment", snapshotId=identifier)["attached"])
+        native = self.call("listNativeSources", linksOnly=True)["sources"]
+        self.assertEqual(native[0]["linkedSnapshotId"], identifier)
+        self.assertEqual(native[0]["url"], "https://example.test/article")
+        self.assertTrue(self.call("unlinkSource", snapshotId=identifier)["removed"])
+        self.assertEqual(self.call("listNativeSources", linksOnly=True)["sources"], [])
+        self.assertEqual(self.call("listSources", paged=True)["sources"][0]["snapshotId"], identifier)
+
+    def test_removed_provider_is_rejected_without_touching_legacy_data(self):
+        legacy = host.LIBRARY / "Claude" / "saved.txt"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("Existing material")
+        with self.assertRaises(host.RequestError):
+            self.call("getCapabilities", provider="claude")
+        with self.assertRaises(host.RequestError):
+            self.call("listSources", threadId=str(uuid.uuid4()))
+        self.assertEqual(legacy.read_text(), "Existing material")
+        self.assertFalse("claude" in self.call("getCapabilities"))
+        self.assertEqual(host.directory(self.thread), host.LIBRARY / self.thread)
 
     def test_metadata_and_backup_limits(self):
         entry = host.validate_imported_snapshot({"url":"https://example.test", "title":"Sample",
@@ -130,34 +178,29 @@ class LocalLibraryTests(unittest.TestCase):
 
     def test_separate_workspaces(self):
         self.save_page()
-        other = host.create_workspace({"project":"Other","name":"Empty"})["id"]
+        other = self.add_chat("Other", "Empty")
         self.assertFalse(host.list_source_page(other)["sources"])
-        self.assertEqual(len(host.local_chats()), 2)
+        self.assertEqual(len(self.call("listChats", paged=True)["threads"]), 2)
 
 
 class AccountTests(unittest.TestCase):
     def test_account_read_stable_scope(self):
-        previous = host._provider
-        host._provider = "codex"
-        try:
-            with patch.object(host, "rpc", return_value={"userId":"test", "workspaceRouting":{"chatgptAccountId":"workspace","backendOrigin":"local"}}):
-                a = host.account_scope()
-                self.assertEqual(len(a),64)
-                self.assertEqual(a,host.account_scope())
-                self.assertFalse(host.account_state()[1])
-            account = {"account":{"type":"chatgpt"}, "userId":"test",
-                       "workspaceRouting":{"chatgptAccountId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","backendOrigin":"https://example.test"}}
-            with patch.object(host, "rpc", return_value=account):
-                self.assertTrue(host.account_state()[1])
-            session = {"activeSessionId":"session","sessions":[{"isActive":True,"sessionId":"session","selectedWorkspaceAccountId":"workspace"}]}
-            with patch.object(host, "rpc", side_effect=[{},session]):
-                scope, eligible = host.account_state()
-                self.assertTrue(scope)
-                self.assertFalse(eligible)
-            with patch.object(host, "rpc", return_value={"userId":"test", "workspaceRouting":{"chatgptAccountId":"other-workspace","backendOrigin":"local"}}):
-                self.assertNotEqual(a,host.account_scope())
-        finally:
-            host._provider = previous
+        with patch.object(host, "rpc", return_value={"userId":"test", "workspaceRouting":{"chatgptAccountId":"workspace","backendOrigin":"local"}}):
+            a = host.account_scope()
+            self.assertEqual(len(a),64)
+            self.assertEqual(a,host.account_scope())
+            self.assertFalse(host.account_state()[1])
+        account = {"account":{"type":"chatgpt"}, "userId":"test",
+                   "workspaceRouting":{"chatgptAccountId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","backendOrigin":"https://example.test"}}
+        with patch.object(host, "rpc", return_value=account):
+            self.assertTrue(host.account_state()[1])
+        session = {"activeSessionId":"session","sessions":[{"isActive":True,"sessionId":"session","selectedWorkspaceAccountId":"workspace"}]}
+        with patch.object(host, "rpc", side_effect=[{},session]):
+            scope, eligible = host.account_state()
+            self.assertTrue(scope)
+            self.assertFalse(eligible)
+        with patch.object(host, "rpc", return_value={"userId":"test", "workspaceRouting":{"chatgptAccountId":"other-workspace","backendOrigin":"local"}}):
+            self.assertNotEqual(a,host.account_scope())
 
 
 if __name__ == "__main__":

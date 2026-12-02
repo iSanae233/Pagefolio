@@ -12,7 +12,7 @@
     <header class="settings-header">
       <img src="icons/48.png" width="40" height="40" alt="">
       <div><p>Pagefolio</p><h1 data-text="settings">设置</h1></div>
-      <span class="version">1.0.0</span>
+      <span class="version">1.1.0</span>
     </header>
     <div class="settings-layout">
       <nav aria-label="Settings">
@@ -42,9 +42,8 @@
         </section>
         <section id="connections">
           <h2 data-text="integration">连接</h2>
-          <div class="setting-row"><label for="provider" data-text="provider">连接器</label><select id="provider" data-preference="provider"><option value="codex">Codex</option><option value="claude" data-text="claudeLocal">Claude 本地资料区</option></select></div>
+          <div class="setting-row"><span data-text="provider">连接器</span><span class="connection-detail">Codex</span></div>
           <div class="setting-row"><span data-text="connectorVersion">连接器版本</span><span class="connection-detail" id="connector-version" role="status">…</span></div>
-          <p class="details" id="claude-hint" hidden data-text="claudeHint">在 Claude Desktop 安装 Pagefolio MCP 后即可读取资料。</p>
         </section>
         <section id="data">
           <h2 data-text="dataSettings">数据</h2>

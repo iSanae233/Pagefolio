@@ -58,7 +58,7 @@ jobs:
           PAGEFOLIO_OCR_FIXTURE: ${{ runner.temp }}/pagefolio-settings.png
         run: python -B -m unittest discover -s tests -v
 
-      - name: Build unsigned CI packages
+      - name: Build unsigned CI package
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             version=$(node -p 'require("./extension/manifest.json").version')
@@ -70,7 +70,7 @@ jobs:
           python -B scripts/package_ci.py --output dist/ci
           (cd dist/ci && shasum -a 256 -c SHA256SUMS.txt)
 
-      - name: Upload CI packages
+      - name: Upload CI package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pagefolio-ci-${{ github.sha }}
