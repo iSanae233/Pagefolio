@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -11,7 +12,6 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.0.0"
 EXPECTED_SIGNED_ID = "iipmkoanhdhgbkpeklgjimofbbmjpjfd"
 
 
@@ -41,6 +41,44 @@ def zip_bytes(destination, files):
     with zipfile.ZipFile(destination) as archive:
         assert archive.testzip() is None
         assert {name: archive.read(name) for name in archive.namelist()} == files
+
+
+def package_version(frozen):
+    manifests = ("extension/manifest.json", "claude/manifest.json", "package.json", "package-lock.json")
+    versions = [json.loads(frozen[Path(name)])["version"] for name in manifests]
+    version = versions[0]
+    if not isinstance(version, str) or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
+        raise ValueError("Invalid package version")
+    if any(other != version for other in versions[1:]):
+        raise ValueError("Package versions do not match")
+    lock_root = json.loads(frozen[Path("package-lock.json")])["packages"][""]
+    if lock_root["version"] != version:
+        raise ValueError("Package-lock root version does not match")
+    return version
+
+
+def build_archives(stage, frozen, version, suffix=""):
+    extension = {str(path.relative_to("extension")): content for path, content in frozen.items()
+                 if path.parts[0] == "extension"}
+    mcp = {"manifest.json": frozen[Path("claude/manifest.json")],
+           "icon.png": extension["icons/128.png"],
+           "server/mcp_server.py": frozen[Path("native/mcp_server.py")],
+           "server/host.py": frozen[Path("native/host.py")]}
+    mcp_name = f"Pagefolio-Claude-v{version}{suffix}.mcpb"
+    zip_name = f"Pagefolio-v{version}{suffix}.zip"
+    zip_bytes(stage / mcp_name, mcp)
+    documentation = {"README.md", "README.zh-CN.md", "CHANGELOG.md", "LICENSE", "LICENSE.md"}
+    full = {str(path): content for path, content in frozen.items()
+            if path.parts[0] in ("extension", "native") or str(path) in documentation}
+    full[mcp_name] = (stage / mcp_name).read_bytes()
+    zip_bytes(stage / zip_name, full)
+    return [zip_name, mcp_name]
+
+
+def checksums(destination, artifacts):
+    (destination / "SHA256SUMS.txt").write_text("".join(
+        hashlib.sha256((destination / name).read_bytes()).hexdigest() + "  " + name + "\n"
+        for name in artifacts))
 
 
 def varint(data, offset):
@@ -100,18 +138,13 @@ def main():
         raise SystemExit("Security coverage incomplete")
     if fingerprint(frozen) != (audit / "source-fingerprint.txt").read_text().strip():
         raise SystemExit("Source tree differs from scanned files")
-    if json.loads(frozen[Path("extension/manifest.json")])["version"] != VERSION:
-        raise SystemExit("Version mismatch")
+    version = package_version(frozen)
     destination = args.output.resolve()
     destination.mkdir(parents=True, exist_ok=True)
     if destination == ROOT or destination.is_symlink():
         raise SystemExit("Use a separate release folder")
     extension = {str(path.relative_to("extension")): frozen[path]
                  for path in paths if path.parts[0] == "extension"}
-    mcp = {"manifest.json": frozen[Path("claude/manifest.json")],
-           "icon.png": extension["icons/128.png"],
-           "server/mcp_server.py": frozen[Path("native/mcp_server.py")],
-           "server/host.py": frozen[Path("native/host.py")]}
     with tempfile.TemporaryDirectory(prefix="pagefolio-release-") as folder:
         stage = Path(folder)
         tree = stage / "extension"
@@ -132,13 +165,10 @@ def main():
             # Chrome may add generated package metadata; every audited extension file must match.
             for filename, content in extension.items():
                 assert archive.read(filename) == content
-        zip_bytes(stage / f"Pagefolio-Claude-v{VERSION}.mcpb", mcp)
-        full = {str(path): frozen[path] for path in paths
-                if path.parts[0] in ("extension", "native") or path.name in ("README.md", "CHANGELOG.md")}
-        full[f"Pagefolio-Claude-v{VERSION}.mcpb"] = (stage / f"Pagefolio-Claude-v{VERSION}.mcpb").read_bytes()
-        zip_bytes(stage / f"Pagefolio-v{VERSION}.zip", full)
-        artifacts = [f"Pagefolio-v{VERSION}.zip", f"Pagefolio-v{VERSION}.crx", f"Pagefolio-Claude-v{VERSION}.mcpb"]
-        crx.rename(stage / artifacts[1])
+        artifacts = build_archives(stage, frozen, version)
+        crx_name = f"Pagefolio-v{version}.crx"
+        crx.rename(stage / crx_name)
+        artifacts.append(crx_name)
         for name in artifacts:
             if (destination / name).exists():
                 raise SystemExit("Release artifact already exists")
@@ -146,9 +176,7 @@ def main():
             shutil.copy2(stage / name, destination / name)
         (destination / "CHANGELOG.md").write_bytes(frozen[Path("CHANGELOG.md")])
         artifacts.append("CHANGELOG.md")
-        (destination / "SHA256SUMS.txt").write_text("".join(
-            hashlib.sha256((destination / name).read_bytes()).hexdigest() + "  " + name + "\n"
-            for name in artifacts))
+        checksums(destination, artifacts)
         print("Verified CRX3 identity:", signed_id)
         print("Packaged", len(extension), "extension files")
 
