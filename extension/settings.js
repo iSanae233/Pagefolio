@@ -1,4 +1,5 @@
-import { availableUpdate, checkUpdates, installedVersion, matchesRelease, supportsConnector } from "./updates.js";
+import { availableUpdate, checkUpdates, installedVersion, matchesRelease } from "./updates.js";
+import { connectorIssue, supportsConnector, HOST } from "./native.js";
 import { clearCache } from "./cache.js";
 import { localizeDocument, msg, normalizeLanguage, translate } from "./i18n.js";
 
@@ -18,6 +19,7 @@ function update() {
   document.documentElement.dataset.theme = preferences.theme;
   localizeDocument(language);
   renderUpdates();
+  renderConnection();
   for (const field of fields) {
     const value = preferences[field.dataset.preference];
     if (field.type === "checkbox") field.checked = value !== false;
@@ -33,32 +35,56 @@ function feedback(key, error = false) {
 }
 
 async function request(action, args = {}) {
-  const response = await chrome.runtime.sendNativeMessage("local.pagefolio.codex", { action, ...args });
+  const response = await chrome.runtime.sendNativeMessage(HOST, { action, ...args });
   if (!response?.ok) throw new Error("Connection failed");
   return response.data;
 }
 
+const testConnection = document.getElementById("test-connection");
+document.getElementById("extension-id").textContent = chrome.runtime.id;
+let connectionInfo;
+let connectionState = "connecting";
+
+function renderConnection() {
+  const result = document.getElementById("connection-result");
+  result.textContent = t(connectionState);
+  result.dataset.error = String(!["connected", "connecting"].includes(connectionState));
+  const info = connectionInfo;
+  const details = [info?.version];
+  if (info?.protocolVersion != null) details.push(t("protocolVersion", {version: info.protocolVersion}));
+  else if (supportsConnector(info)) details.push(t("legacyConnector"));
+  document.getElementById("connector-version").textContent = details.filter(Boolean).join(" · ") || "—";
+}
+
+testConnection.addEventListener("click", refreshConnection);
+
 async function refreshConnection() {
   const current = ++generation;
-  const version = document.getElementById("connector-version");
+  testConnection.disabled = true;
+  connectionState = "connecting";
+  connectionInfo = null;
+  renderConnection();
+  document.getElementById("storage-path").textContent = "";
   const models = document.getElementById("default-model");
   const storage = document.getElementById("choose-storage");
   const warning = document.getElementById("model-capability-warning");
   warning.hidden = true;
   models.removeAttribute("aria-describedby");
+  models.replaceChildren(new Option(t("chooseModel"), ""));
   models.disabled = true;
   storage.disabled = true;
   try {
     const info = await request("getCapabilities");
     if (current !== generation) return;
-    version.textContent = info.version || t("connectorUpgrade");
-    document.getElementById("storage-path").textContent = info.libraryPath || "";
-    if (!supportsConnector(info.version)) {
-      version.textContent = [info.version, t("connectorUpgrade")].filter(Boolean).join(" · ");
+    connectionInfo = info;
+    const issue = connectorIssue(info);
+    if (issue) {
+      connectionState = issue;
       return;
     }
+    document.getElementById("storage-path").textContent = info.libraryPath || "";
     storage.disabled = false;
-    models.replaceChildren(new Option(t("chooseModel"), ""));
+    connectionState = "connected";
     if (info.summaryAvailable !== true) {
       warning.hidden = false;
       models.setAttribute("aria-describedby", warning.id);
@@ -78,8 +104,14 @@ async function refreshConnection() {
     models.append(...items.map(model => new Option(model.name, model.id)));
     models.value = items.some(item => item.id === preferences.lastSummaryModel) ? preferences.lastSummaryModel : "";
     models.disabled = !items.length;
+    connectionState = items.length ? "connected" : "modelListFailed";
   } catch {
-    if (current === generation) version.textContent = t("connectionUnavailable");
+    if (current === generation) connectionState = connectionInfo ? "modelListFailed" : "hostMissing";
+  } finally {
+    if (current === generation) {
+      testConnection.disabled = false;
+      renderConnection();
+    }
   }
 }
 

@@ -1,7 +1,7 @@
-import { availableUpdate, checkUpdates, supportsConnector } from "./updates.js";
+import { availableUpdate, checkUpdates } from "./updates.js";
 import { captureLoadedCaptions, documentText } from "./documents.js";
 import { cacheGet, cachePut, cacheGeneration, summaryKey } from "./cache.js";
-import { connectReader, transferFile } from "./native.js";
+import { connectorIssue, connectReader, transferFile } from "./native.js";
 import { locatePassage, pageIdentity, passageURL, readPageSelection, savedPassage } from "./anchors.js";
 import { capturePage } from "./capture.js";
 import { connectorError, localizeDocument, msg, normalizeLanguage, translate } from "./i18n.js";
@@ -397,7 +397,7 @@ async function verifyConnectionOnce(generation) {
   try {
     const next = await host("getCapabilities", { scope: null });
     if (generation !== connectionGeneration) return false;
-    if (!connected || !next.scope || !supportsConnector(next.version) || next.scope !== connectorScope) {
+    if (!connected || connectorIssue(next) || next.scope !== connectorScope) {
       await loadChats();
       return false;
     }
@@ -550,8 +550,8 @@ async function loadChats() {
   try {
     const capabilities = await host("getCapabilities", { scope: null });
     if (generation !== connectionGeneration) return;
-    if (!supportsConnector(capabilities.version)) throw uiError(msg("connectorUpgrade"));
-    if (!capabilities.scope) throw uiError(msg("connectionUnavailable"));
+    const issue = connectorIssue(capabilities);
+    if (issue) throw uiError(msg(issue));
     if (connectorScope !== capabilities.scope) {
       ++sourceVersion;
       displayedSourceThread = "";

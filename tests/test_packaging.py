@@ -24,6 +24,7 @@ class PackagingTests(unittest.TestCase):
             Path("native/host.py"): b'VERSION = "1.2.3"\n',
             Path("README.md"): b"English",
             Path("README.zh-CN.md"): b"Chinese",
+            Path("LICENSE"): b"License fixture",
             Path("CHANGELOG.md"): b"Changes",
             Path("tests/test_native.py"): b"# Test fixture",
         }
@@ -42,6 +43,7 @@ class PackagingTests(unittest.TestCase):
             with zipfile.ZipFile(root / full) as archive:
                 self.assertEqual(archive.read("README.zh-CN.md"), b"Chinese")
                 self.assertIn("native/host.py", archive.namelist())
+                self.assertEqual(archive.read("LICENSE"), b"License fixture")
                 self.assertNotIn("tests/test_native.py", archive.namelist())
                 self.assertFalse(any(name.endswith(".mcpb") for name in archive.namelist()))
             packaging.checksums(root, [full])

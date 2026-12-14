@@ -10,7 +10,7 @@ Pagefolio 在 Windows、macOS 和 Linux 的 Chrome 侧栏中生成网页总览�
 
 不需要 Pagefolio 专用的云端服务或独立订阅。网页与文档的本地提取不调用远程模型；AI 摘要使用当前 Codex 账号，遵循其模型可用性与使用额度。Pagefolio 将摘要、摘录和本地快照保存在你控制的文件夹中，并支持导出与恢复。
 
-> Pagefolio 是独立项目，与 OpenAI 或 Google 无隶属关系。当前版本为 v1.2.0。
+> Pagefolio 是独立项目，与 OpenAI 或 Google 无隶属关系。当前源码版本为 v1.2.1。
 
 ## 安装与升级
 
@@ -27,7 +27,7 @@ Pagefolio 在 Windows、macOS 和 Linux 的 Chrome 侧栏中生成网页总览�
 
 ### 安装浏览器扩展
 
-1. 获取项目源码，或从 [GitHub Releases](https://github.com/iSanae233/Pagefolio/releases) 下载发布 ZIP（发布后可用）并解压。在 Chrome 打开 `chrome://extensions`，开启开发者模式，选择「加载已解压的扩展程序」，指向 `extension/`。
+1. 获取项目源码，或从 [GitHub Releases](https://github.com/iSanae233/Pagefolio/releases/latest) 下载发布 ZIP并解压。在 Chrome 打开 `chrome://extensions`，开启开发者模式，选择「加载已解压的扩展程序」，指向 `extension/`。
 2. 在普通网页点击 Pagefolio 工具栏图标，授予当前标签页读取权限。即使连接状态显示「连接不可用」，也可以使用本地网页总览。
 
 ### 可选的 Codex 连接器
@@ -46,6 +46,12 @@ Pagefolio 在 Windows、macOS 和 Linux 的 Chrome 侧栏中生成网页总览�
 
 不同 Codex 版本的接口可能有差异。读取聊天需要能验证账号和工作区，AI 摘要需要兼容的工作区路由，原生 Sources 需要附件接口。关联失败时保留本地快照。打开聊天需要系统已注册 `codex://`。CI 使用模拟账号，实际支持情况取决于本机 Codex 版本。
 
+### 连接诊断
+
+打开「设置 → 连接 → 检测连接」，可查看扩展 ID、连接器版本与通信协议。无法联系连接器时，请用页面显示的 ID 注册。Codex 程序移动后，用 `--codex` 指定新路径重新注册。如果工作区验证失败，检查登录状态和 App Server 版本。仅模型列表加载失败时，可以直接重试。
+
+v1.2.1 支持协议 1，也兼容尚未声明协议的 v1.1.0 和 v1.2.0 连接器。账号范围及 AI 摘要可用性仍会单独检查。
+
 ### 检查更新
 
 在「设置 → 更新」点击「检查更新」。也可以开启「自动检查更新」（默认关闭），开启时及之后打开侧栏或设置页时检查，每 24 小时最多自动请求一次。发现新版本后，侧栏设置按钮会出现圆点，点击即可查看发布说明。手动检查会跳过缓存。
@@ -56,7 +62,7 @@ Pagefolio 在 Windows、macOS 和 Linux 的 Chrome 侧栏中生成网页总览�
 
 1. 从发布页下载 `Pagefolio-vX.Y.Z.zip`。若 GitHub 提供该发布包的 SHA-256，在「更新」中点击「校验本地 ZIP」选择下载文件（上限 32 MiB）。校验只确认文件与 GitHub 记录的发布包一致，不能独立证明发布者身份。校验不通过时请勿安装。
 2. 备份现有的 `extension/` 和 `native/`，关闭侧栏，将新版文件解压到原路径。保留原扩展路径和 ID，避免卸载扩展。
-3. 到 `chrome://extensions` 点击「重新加载」。如果使用连接器，请在重新加载前从新版目录重新注册，随后在「设置 → 连接」核对版本。v1.2.0 也兼容 v1.1.0 连接器。如果需要回退，恢复备份的两个目录，按需重新注册旧连接器并重新加载。
+3. 到 `chrome://extensions` 点击「重新加载」。在设置中检测连接。如需升级连接器，从新版目录重新运行注册命令，再打开侧栏。如果需要回退，恢复备份的两个目录，按需重新注册旧连接器并重新加载。
 
 Pagefolio 不自动下载、解压或安装更新。CRX 能否直接安装取决于 Chrome 的安装策略。若扩展 ID 改变，请用实际 ID 重新注册。升级保留原有 Codex 选择、缓存、快照和导出文件，旧版独立资料库也会留在原处。
 
@@ -112,3 +118,7 @@ python3 -B scripts/package_ci.py --output dist/ci
 ```
 
 CI 包未签名，也不代表通过了人工发起的 Codex Security 扫描。正式 CRX 发布脚本仍要求完整的手动安全扫描、零发现及匹配的源码指纹。签名私钥和 Codex 凭据无需上传到 GitHub。
+
+## 许可证
+
+[Apache License 2.0](LICENSE)

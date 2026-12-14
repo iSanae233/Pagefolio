@@ -45,7 +45,7 @@ async function testUpdates(context, page) {
   const status = page.locator("#update-status");
   await page.evaluate(()=>localStorage.setItem("connectorVersion","1.1.0"));
   await page.reload();
-  await page.locator("#connector-version").filter({hasText:/^1\.1\.0$/}).waitFor();
+  await page.locator("#connector-version").filter({hasText:/^1\.1\.0 · Legacy compatibility mode/}).waitFor();
   await status.filter({hasText:"Installed version"}).waitFor();
   assert.equal(await auto.isChecked(),false);
   assert.equal(requests,0);
@@ -61,13 +61,15 @@ async function testUpdates(context, page) {
   assert.equal(await page.locator("#release").isVisible(),false);
   response = {json:latest};
   await page.evaluate(async()=>{
-    const {checkUpdates, availableUpdate, supportsConnector}=await import("/updates.js");
+    const {checkUpdates, availableUpdate}=await import("/updates.js");
+    const {supportsConnector}=await import("/native.js");
     const {releaseCheck}=await chrome.storage.local.get("releaseCheck");
     releaseCheck.checkedAt-=86400001;
     await chrome.storage.local.set({releaseCheck});
     await Promise.all([checkUpdates(),checkUpdates()]);
     if(availableUpdate({version:"1.1.9"}) || availableUpdate({version:"1.10.0/evil"}) ||
-      !supportsConnector(chrome.runtime.getManifest().version) || supportsConnector("0.9.0")) throw new Error("Version checks failed");
+      !supportsConnector({version:"1.2.0"}) || !supportsConnector({version:"1.4.0",protocolVersion:1}) ||
+      supportsConnector({version:"1.1.0",protocolVersion:2}) || supportsConnector({version:"0.9.0"})) throw new Error("Version checks failed");
   });
   assert.equal(requests,3);
   await page.goto("https://pagefolio.test/panel.html");
@@ -101,7 +103,7 @@ async function testUpdates(context, page) {
   await auto.uncheck();
   await page.evaluate(()=>localStorage.setItem("connectorVersion","0.9.0"));
   await page.reload();
-  await page.locator("#connector-version").filter({hasText:"Incompatible connector"}).waitFor();
+  await page.locator("#connection-result").filter({hasText:"Incompatible connector"}).waitFor();
   assert.equal(await page.locator("#choose-storage").isDisabled(),true);
   assert.equal(await auto.isChecked(),false);
   await page.evaluate(async()=>{
@@ -149,8 +151,11 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
         if(args.provider && args.provider !== "codex") throw new Error("Legacy provider must not be requested");
         const scope=localStorage.getItem("scope")||"account-A";
         if(localStorage.getItem("missingHost")) throw new Error("Native messaging host unavailable");
-        if(action==="getCapabilities") return {version:localStorage.getItem("connectorVersion") || version,scope:scope==="unknown"?null:scope,readSession:true,summaryAvailable:scope!=="ineligible"&&localStorage.getItem("summaryEligible")!=="false",pdf:true,ocr:true};
+        if(action==="getCapabilities") return {version:localStorage.getItem("connectorVersion") || version,
+          protocolVersion:localStorage.getItem("connectorVersion") ? undefined : 1,
+          codexAvailable:!localStorage.getItem("codexMissing"),scope:scope==="unknown"?null:scope,readSession:true,summaryAvailable:scope!=="ineligible"&&localStorage.getItem("summaryEligible")!=="false",pdf:true,ocr:true};
         if(action==="listChats") return {threads:[{id:chatId,name:"Example chat",cwd:"/work/example"}],nextCursor:null};
+        if(action==="listSummaryModels" && localStorage.getItem("noModels")) throw new Error("No models");
         if(action==="listSummaryModels") return {models:[{id:"demo",name:"Demo model"}],nextCursor:null};
         if(action==="listNativeSources") return {sources:[],nextCursor:null};
         if(action==="listProvidedSources"||action==="listImportedLinks") return {sources:[],nextCursor:null};
@@ -297,6 +302,24 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     await page.goto("https://pagefolio.test/settings.html");
     await page.getByRole("heading",{name:"AI settings"}).waitFor();
     assert.equal(await page.locator("#provider").count(),0);
+    const diagnosis=page.locator("#connection-result");
+    await diagnosis.filter({hasText:"Connected"}).waitFor();
+    assert.equal(await page.locator("#extension-id").textContent(),"fixture");
+    const retry = async (key, expected) => {
+      await page.evaluate(key=>{
+        for(const flag of ["missingHost","codexMissing","noModels"]) localStorage.removeItem(flag);
+        if(key) localStorage.setItem(key,"true");
+      },key);
+      await page.locator("#test-connection").click();
+      await diagnosis.filter({hasText:expected}).waitFor();
+    };
+    await retry("missingHost","Cannot reach the connector");
+    assert.equal(await page.locator("#choose-storage").isDisabled(),true);
+    await retry("codexMissing","Codex executable unavailable");
+    await retry("noModels","no models could be loaded");
+    await page.locator("#connector-version").filter({hasText:"Protocol 1"}).waitFor();
+    await retry(null,"Connected");
+    assert.equal(await page.locator("#default-model").isEnabled(),true);
     await page.evaluate(()=>localStorage.setItem("summaryEligible","false"));
     await page.reload();
     await page.locator("#model-capability-warning").waitFor({state:"visible"});
@@ -304,6 +327,8 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     await page.locator("#theme").selectOption("dark");
     assert.equal(await page.locator("#model-capability-warning").isVisible(),true);
     assert.deepEqual(errors,[]);
+    // The OCR fixture must include the title even after testing controls below the fold.
+    await page.evaluate(()=>window.scrollTo(0,0));
     await page.screenshot({path:process.env.SCREENSHOT || "/tmp/pagefolio-settings.png"});
     await testUpdates(context,page);
     assert.deepEqual(errors,[]);

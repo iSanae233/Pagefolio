@@ -1,3 +1,9 @@
+# Pagefolio 1.2.1
+
+- 连接器按协议版本判断兼容性，保留对 v1.1.0 和 v1.2.0 连接器的支持。
+- 设置页可重新检测连接，查看扩展 ID、连接器版本和协议，并区分程序路径、工作区验证和模型加载问题。
+- 采用 Apache License 2.0，ZIP 包包含 LICENSE。
+
 # Pagefolio 1.2.0
 
 - 新增 Windows 和 Linux 版 Codex 连接器（测试版），支持指定本地 Codex 路径。PDF 与 OCR 保留为 macOS 功能。

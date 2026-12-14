@@ -44,6 +44,10 @@
         <section id="connections">
           <h2 data-text="integration">连接</h2>
           <div class="setting-row"><span data-text="provider">连接器</span><span class="connection-detail">Codex</span></div>
+          <div class="setting-row"><p class="connection-message" id="connection-result" role="status"></p>
+            <button type="button" id="test-connection" data-text="connectionTest">检测连接</button>
+          </div>
+          <div class="setting-row"><span data-text="extensionId">扩展 ID</span><code class="connection-detail" id="extension-id"></code></div>
           <div class="setting-row"><span data-text="connectorVersion">连接器版本</span><span class="connection-detail" id="connector-version" role="status">…</span></div>
         </section>
         <section id="updates">

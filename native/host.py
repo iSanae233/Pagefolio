@@ -22,7 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
+PROTOCOL_VERSION = 1
 CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 LIBRARY = Path.home() / "Documents" / "Pagefolio Sources"
 EXPORTS = Path.home() / "Documents" / "Pagefolio Exports"
@@ -302,7 +303,9 @@ def account_scope():
 
 def capabilities():
     scope, can_summarize = account_state()
-    return {"version": VERSION, "scope": scope, "summaryAvailable": can_summarize, "readSession": True,
+    return {"version": VERSION, "protocolVersion": PROTOCOL_VERSION,
+            "codexAvailable": CODEX.is_file() and os.access(CODEX, os.X_OK),
+            "scope": scope, "summaryAvailable": can_summarize, "readSession": True,
             "pdf": extractor_path().is_file(), "ocr": extractor_path().is_file(),
             "libraryPath": str(LIBRARY), "exportsPath": str(EXPORTS),
             "removeAttachment": True, "documentLink": True}

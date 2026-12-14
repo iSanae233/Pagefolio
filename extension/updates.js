@@ -3,11 +3,6 @@ const endpoint = `https://api.github.com/repos/${repository}/releases/latest`;
 const day = 24 * 60 * 60 * 1000;
 export const installedVersion = chrome.runtime.getManifest().version;
 
-// Only the version constant changed in the 1.2.0 host. Re-evaluate on each release.
-export function supportsConnector(version) {
-  return version === installedVersion || (installedVersion === "1.2.0" && version === "1.1.0");
-}
-
 function validVersion(value) {
   return typeof value === "string" && /^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){2}$/.test(value)
     && value.split(".").every(part => Number(part) <= 65535);

@@ -1,5 +1,19 @@
 export const HOST = "local.pagefolio.codex";
 
+// Only pre-protocol releases need a version allowlist.
+export function supportsConnector(info) {
+  if (!info || typeof info.version !== "string" || !info.version) return false;
+  if (info.protocolVersion === undefined) return ["1.1.0", "1.2.0"].includes(info.version);
+  return info.protocolVersion === 1;
+}
+
+export function connectorIssue(info) {
+  if (!supportsConnector(info)) return "connectorUpgrade";
+  if (info.codexAvailable === false) return "codexMissing";
+  if (!info.scope) return "scopeMissing";
+  return null;
+}
+
 export function connectReader(scope) {
   const port = chrome.runtime.connectNative(HOST);
   let waiting;

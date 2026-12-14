@@ -99,3 +99,8 @@ input[type="checkbox"] { accent-color:var(--accent); width:18px; height:18px; }
 #verification { margin-top:6px; }
 #check-updates, #verify-zip { color:var(--accent); font-size:14px; }
 #updates button:hover:enabled { border-color:var(--accent); }
+
+.connection-message { flex:1 1 220px; }
+.connection-message[data-error="true"] { color:var(--error); }
+#extension-id { user-select:all; overflow-wrap:anywhere; }
+#test-connection { color:var(--accent); font-size:14px; }

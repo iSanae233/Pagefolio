@@ -53,6 +53,8 @@ class ConnectorTests(unittest.TestCase):
             self.assertEqual(consumed, len(reply.stdout))
             self.assertTrue(response["ok"], response)
             self.assertEqual(response["data"]["version"], host.VERSION)
+            self.assertEqual(response["data"]["protocolVersion"], 1)
+            self.assertTrue(response["data"]["codexAvailable"])
             self.assertIsNone(response["data"]["scope"])
 
     def test_stdio_rpc(self):

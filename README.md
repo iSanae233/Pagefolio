@@ -41,7 +41,7 @@ No separate Pagefolio subscription or hosted backend is required. Optional AI su
 
 ### Install the extension
 
-1. Obtain the source code, or download and extract the release ZIP from [GitHub Releases](https://github.com/iSanae233/Pagefolio/releases) once published.
+1. Obtain the source code, or download the release ZIP from [GitHub Releases](https://github.com/iSanae233/Pagefolio/releases/latest) and extract it.
 2. Open `chrome://extensions` in Chrome and enable **Developer mode**.
 3. Select **Load unpacked** and choose the project's `extension/` directory.
 4. Open a regular webpage and click the Pagefolio toolbar icon. You can use the local overview even if the connector status reads **Unavailable**.
@@ -64,6 +64,12 @@ Codex builds vary. Chat access requires a verifiable account and workspace. AI s
 
 A signed CRX may also be distributed with a release. Whether direct CRX installation is permitted depends on Chrome's installation policy. If the extension ID changes, register the connector again with the new ID.
 
+### Diagnose a connection
+
+Open **Settings → Connection → Test connection**. The panel shows the extension ID, connector version and protocol. A missing host calls for registration with the displayed ID. If the Codex executable moved, register its new path with `--codex`. If the workspace cannot be verified, check sign-in and App Server compatibility. A model-list failure can be retried without reinstalling the connector.
+
+Pagefolio 1.2.1 accepts protocol 1 and recognizes pre-protocol connectors 1.1.0 and 1.2.0. A matching protocol does not guarantee access to every Codex feature. The extension checks account scope and AI summary availability separately.
+
 ### Check for updates
 
 Use **Settings → Updates → Check for updates** at any time. Automatic checks are off by default. If enabled, Pagefolio checks when you enable the setting and when you open the side panel or settings, at most once every 24 hours. A dot on the settings button links to the new version. Manual checks bypass the cache.
@@ -74,7 +80,7 @@ Pagefolio requests the latest public stable release from GitHub without sending 
 
 1. Download `Pagefolio-vX.Y.Z.zip` from the linked GitHub release. When GitHub provides the asset digest, select **Verify a local ZIP** to compare SHA-256 locally (32 MiB limit). A match confirms file integrity against GitHub’s record. It cannot independently authenticate the publisher. Never install a mismatched archive.
 2. Back up `extension/` and `native/`, close the panel and replace the files in place. Keep the same extension path and ID.
-3. Select **Reload** in `chrome://extensions`. If you use the connector, register it from the new directory before reloading and check its version in **Settings → Connection**. Pagefolio 1.2.0 also accepts the 1.1.0 connector. To roll back, restore both directories, register the previous connector if applicable and reload again.
+3. Select **Reload** in `chrome://extensions`. Test the connection in Settings. To upgrade the native component, run the registration command from the new directory and reopen the panel. To roll back, restore both directories, register the previous connector if applicable and reload again.
 
 Downloads and installation are manual. Upgrades retain Codex selections, caches, snapshots and exports. Legacy standalone-library material stays in place.
 
@@ -152,6 +158,10 @@ Signed CRX release packaging remains local and requires a complete manual securi
 
 ## Project status
 
-Pagefolio v1.2.0 supports desktop Chrome. Codex integration depends on the local App Server and may change as its interfaces evolve.
+Pagefolio supports desktop Chrome. Codex integration depends on the local App Server and may change as its interfaces evolve.
 
 Pagefolio is an independent project and is not affiliated with OpenAI or Google.
+
+## License
+
+[Apache License 2.0](LICENSE)
