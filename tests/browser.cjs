@@ -134,8 +134,8 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
       if (name === "article") {
         return route.fulfill({contentType:"text/html",body:'<!doctype html><main><p>Public article.</p><details><summary>Visible label</summary><p>Collapsed example</p></details><h2 id="details">Details</h2><p>The document describes a useful example.</p></main>'});
       }
-      assert.match(name, /^(?:[a-z0-9-]+\.(?:html|js|css)|icons\/[0-9]+\.png)$/);
-      return route.fulfill({ path:path.join(root,name), contentType: name.endsWith(".js") ? "application/javascript" : undefined });
+      assert.match(name, /^(?:[a-z0-9-]+\.(?:html|js|css)|vendor\/pdfjs\/pdf(?:\.worker)?\.min\.mjs|icons\/[0-9]+\.png)$/);
+      return route.fulfill({ path:path.join(root,name), contentType: /\.m?js$/.test(name) ? "application/javascript" : undefined });
     });
     await context.addInitScript(({snapshot,chatId,address,version}) => {
       const handlers = () => ({ addListener() {} });
@@ -153,16 +153,22 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
         if(localStorage.getItem("missingHost")) throw new Error("Native messaging host unavailable");
         if(action==="getCapabilities") return {version:localStorage.getItem("connectorVersion") || version,
           protocolVersion:localStorage.getItem("connectorVersion") ? undefined : 1,
-          codexAvailable:!localStorage.getItem("codexMissing"),scope:scope==="unknown"?null:scope,readSession:true,summaryAvailable:scope!=="ineligible"&&localStorage.getItem("summaryEligible")!=="false",pdf:true,ocr:true};
+          codexAvailable:!localStorage.getItem("codexMissing"),scope:scope==="unknown"?null:scope,readSession:true,summaryAvailable:scope!=="ineligible"&&localStorage.getItem("summaryEligible")!=="false",pdf:false,pdfText:true,snapshotDiff:!window.legacyTools,obsidianExport:!window.legacyTools,ocr:true};
         if(action==="listChats") return {threads:[{id:chatId,name:"Example chat",cwd:"/work/example"}],nextCursor:null};
         if(action==="listSummaryModels" && localStorage.getItem("noModels")) throw new Error("No models");
         if(action==="listSummaryModels") return {models:[{id:"demo",name:"Demo model"}],nextCursor:null};
         if(action==="listNativeSources") return {sources:[],nextCursor:null};
         if(action==="listProvidedSources"||action==="listImportedLinks") return {sources:[],nextCursor:null};
+        if(action==="saveSource") {
+          window.saveCalls=(window.saveCalls||0)+1;
+          return {attached:true,duplicate:true,snapshotId:"web-"+"a".repeat(32)+".txt"};
+        }
         if(action==="listSources") {
           localStorage.setItem("sourceCalls",String(Number(localStorage.getItem("sourceCalls")||0)+1));
-          return {sources:[{url:address,title: scope==="account-A"?"Account A source":"Account B source",snapshotId:"web-"+"a".repeat(32)+".txt",savedAt:"2026-01-01T00:00:00Z"}],nextCursor:null};
+          return {sources:[{url:address,title: scope==="account-A"?"Account A source":"Account B source",snapshotId:"web-"+"a".repeat(32)+".txt",savedAt:"2026-01-01T00:00:00Z"},
+            {url:address,title:"Earlier",snapshotId:"web-"+"b".repeat(32)+".txt",savedAt:"2025-11-01T00:00:00Z"}],nextCursor:null};
         }
+        if(action==="compareSnapshots") return {lines:["-Old text","+Updated text"],truncated:false};
         if(action==="readSnapshot") return {kind:"page",text:"Saved summary preview",path:"example"};
         if(action==="readDocument") return {id:"doc-"+"a".repeat(64),title:"Sample document",kind:"pdf",sections:[{label:"Page 1",text:"Document test."}],attached:true};
         if(action==="listDocuments") return {documents:[{id:"doc-"+"a".repeat(64),title:"Sample document",kind:"pdf",savedAt:"2026-01-01T00:00:00Z"}],nextCursor:null};
@@ -179,8 +185,19 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
         runtime:{id:"fixture",getManifest:()=>({version}),getURL:name=>new URL(name,location.href).href,onMessage:handlers(),sendNativeMessage:async(_,args)=>({ok:true,data:response(args.action,args)}),
           connectNative:()=>{
             const listeners=[],disconnect=[];
+            let uploadBytes = 0;
             return {onMessage:{addListener:fn=>listeners.push(fn)},onDisconnect:{addListener:fn=>disconnect.push(fn)},
-              postMessage(args){queueMicrotask(()=>listeners.forEach(fn=>fn({ok:true,data:args.action==="readSessionBegin"?{ready:true}:response(args.action,args)})));},
+              postMessage(args){
+                if(args.action==="documentBegin"){window.upload=args;return;}
+                if(args.action==="fileChunk"){uploadBytes+=atob(args.data).length;return;}
+                if(args.action==="exportChatBegin"){window.exportFormat=args.format;return;}
+                if(args.action==="exportChatLinks")return;
+                const result = args.action==="fileCommit" ? {attached:true} :
+                  args.action==="exportChatCommit" ? {snapshots:2,links:0} :
+                  args.action==="readSessionBegin" ? {ready:true} : response(args.action,args);
+                if (args.action==="fileCommit") window.uploadBytes=uploadBytes;
+                queueMicrotask(()=>listeners.forEach(fn=>fn({ok:true,data:result})));
+              },
               disconnect(){disconnect.forEach(fn=>fn());}};
           },
         },
@@ -214,7 +231,14 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     await page.getByText("A cached summary.",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Sources",exact:true}).click();
     await page.getByText("Account A source",{exact:true}).waitFor();
-    const preview=page.locator("#source-list details");
+    await page.locator("#export-format").selectOption("obsidian");
+    await page.locator("#export-chat").click();
+    await page.locator("#source-action-status").filter({hasText:"Exported 2 snapshots"}).waitFor();
+    assert.equal(await page.evaluate(()=>window.exportFormat),"obsidian");
+    await page.locator(".snapshot-diff summary").click();
+    await page.getByText("+Updated text",{exact:true}).waitFor();
+    assert.equal(await page.locator(".diff-remove").textContent(),"-Old text\n");
+    const preview=page.locator("#source-list details").first();
     await preview.locator("summary").click();
     await page.getByText("Saved summary preview",{exact:true}).waitFor();
     await preview.locator("summary").focus();
@@ -246,8 +270,27 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     await page.getByRole("button",{name:"Sources",exact:true}).click();
     await page.getByText("Account B source",{exact:true}).waitFor();
     assert.equal(await page.getByText("Account A source",{exact:true}).count(),0);
+    await page.locator("#save").evaluate(button=>{button.click();button.click();});
+    await page.waitForFunction(()=>window.saveCalls && !document.querySelector("#save").disabled);
+    assert.equal(await page.evaluate(()=>window.saveCalls),1);
+    for(const legacy of [true,false]) {
+      await page.evaluate(value=>{window.legacyTools=value;return window.pagefolioTestSourceTimer();},legacy);
+      await page.locator("#export-format").waitFor({state:legacy?"hidden":"visible",timeout:3000});
+      assert.equal(await page.locator(".snapshot-diff").count(),legacy?0:1);
+    }
     await page.getByRole("button",{name:"Documents",exact:true}).click();
     await page.getByText("Sample document",{exact:true}).waitFor();
+    const samplePage=await context.newPage();
+    await samplePage.setContent("<main>PDF import fixture</main>");
+    const pdfBuffer=await samplePage.pdf();
+    await samplePage.close();
+    await page.locator("#document-file").setInputFiles({name:"sample.pdf",mimeType:"application/pdf",buffer:pdfBuffer});
+    await page.getByText("File imported.",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.uploadBytes),pdfBuffer.length);
+    assert.equal(await page.evaluate(()=>window.upload.threadId),chatId);
+    assert.match(await page.evaluate(()=>window.upload.pdfText.sections[0].text),/PDF import fixture/);
+    await page.locator("#document-file").setInputFiles({name:"bad.pdf",mimeType:"application/pdf",buffer:Buffer.from("no PDF")});
+    await page.getByText(/Use an unencrypted PDF/).waitFor();
     const documentSummary=page.locator("#document-list > li > details");
     await documentSummary.locator(":scope > summary").click();
     const documentAI=page.locator(".document-summary-controls");
@@ -298,8 +341,23 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     });
     assert.match(text,/Visible label/);
     assert.doesNotMatch(text,/Collapsed example/);
+    const sample = await article.pdf({format:"A4"});
+    const extracted = await article.evaluate(async encoded=>{
+      const {pdfText}=await import("/documents.js");
+      return pdfText(new File([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],"example.pdf"));
+    },sample.toString("base64"));
+    assert.equal(extracted.sections[0].label,"Page 1");
+    assert.match(extracted.sections[0].text,/Public article/);
+    assert.equal(extracted.truncated,false);
     await page.evaluate(()=>localStorage.setItem("scope","account-B"));
-    await page.goto("https://pagefolio.test/settings.html");
+    await page.goto("https://pagefolio.test/settings.html#setup");
+    await page.locator("#setup-command").waitFor();
+    for(const [os, command] of [["win","py -3"],["mac","/usr/bin/python3"],["linux","/usr/bin/python3"]]) {
+      await page.locator("#setup-platform").selectOption(os);
+      assert.equal(await page.locator("#setup-command").textContent(),command+" -I native/register.py fixture");
+    }
+    await page.locator("#verify-setup").click();
+    await page.waitForURL("**/settings.html#connections");
     await page.getByRole("heading",{name:"AI settings"}).waitFor();
     assert.equal(await page.locator("#provider").count(),0);
     const diagnosis=page.locator("#connection-result");
@@ -328,6 +386,8 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     assert.equal(await page.locator("#model-capability-warning").isVisible(),true);
     assert.deepEqual(errors,[]);
     // The OCR fixture must include the title even after testing controls below the fold.
+    await page.evaluate(()=>{location.hash="general";});
+    await page.waitForFunction(()=>!document.querySelector("#setup-guide").open);
     await page.evaluate(()=>window.scrollTo(0,0));
     await page.screenshot({path:process.env.SCREENSHOT || "/tmp/pagefolio-settings.png"});
     await testUpdates(context,page);

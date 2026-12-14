@@ -26,6 +26,38 @@ host = load("host")
 
 
 class ConnectorTests(unittest.TestCase):
+    def test_installer_exit_status(self):
+        with tempfile.TemporaryDirectory() as folder:
+            launcher = Path(folder) / ("install.cmd" if os.name == "nt" else "install.command")
+            command = ["cmd.exe", "/d", "/c", launcher.name] if os.name == "nt" else ["/bin/sh", launcher.name]
+            launcher.write_bytes(Path(register.__file__).with_name(launcher.name).read_bytes())
+            for code in (7, 0):
+                launcher.with_name("register.py").write_text(f"raise SystemExit({code})")
+                result = subprocess.run(command, cwd=folder, input=b"\n", capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, code, result.stderr)
+
+    def test_interactive_upgrade_preserves_settings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app, manifests = Path(folder).resolve() / "App", Path(folder).resolve() / "Chrome"
+            extension = "e" * 32
+            with patch.object(register, "locations", return_value=(app, manifests)), \
+                    patch.object(register, "register_windows"), patch.object(sys, "argv", ["register.py"]), \
+                    patch.object(sys, "stdout", io.StringIO()), patch.object(sys, "stderr", io.StringIO()), \
+                    patch.object(register.subprocess, "run", side_effect=OSError):
+                with patch("builtins.input", side_effect=[extension, sys.executable, "n"]):
+                    register.main()
+                self.assertFalse(app.exists())
+                with patch("builtins.input", side_effect=[extension, sys.executable, "y"]):
+                    register.main()
+                (app / "storage.json").write_bytes(b"{}")
+                (app / "host.py").write_bytes(b"old")
+                with patch("builtins.input", side_effect=["", "", "Y"]):
+                    register.main()
+                self.assertEqual(register.previous_settings(app, manifests / (register.HOST + ".json")),
+                                 (extension, str(Path(sys.executable).resolve())))
+                self.assertEqual((app / "storage.json").read_bytes(), b"{}")
+                self.assertEqual((app / "host.py").read_bytes(), Path(host.__file__).read_bytes())
+
     def test_registered_host(self):
         with tempfile.TemporaryDirectory(prefix="Pagefolio test ") as folder:
             root = Path(folder).resolve()

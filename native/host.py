@@ -2,6 +2,7 @@
 """Pagefolio's Chrome Native Messaging host."""
 
 import base64
+import difflib
 import hashlib
 import html
 import json
@@ -22,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 PROTOCOL_VERSION = 1
 CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 LIBRARY = Path.home() / "Documents" / "Pagefolio Sources"
@@ -306,6 +307,7 @@ def capabilities():
     return {"version": VERSION, "protocolVersion": PROTOCOL_VERSION,
             "codexAvailable": CODEX.is_file() and os.access(CODEX, os.X_OK),
             "scope": scope, "summaryAvailable": can_summarize, "readSession": True,
+            "pdfText": True, "snapshotDiff": True, "obsidianExport": True,
             "pdf": extractor_path().is_file(), "ocr": extractor_path().is_file(),
             "libraryPath": str(LIBRARY), "exportsPath": str(EXPORTS),
             "removeAttachment": True, "documentLink": True}
@@ -767,18 +769,22 @@ def write_snapshot(folder, destination, entry, text, replace=False):
             try:
                 os.link(path, destination)
             except FileExistsError:
-                if replace and read_source(destination).get("summaryDigest") != entry.get("summaryDigest"):
-                    existing = read_source(destination)
-                    preserved = {key: existing[key] for key in ("favorite", "note") if key in existing and key not in entry}
-                    if preserved:
-                        entry.update(preserved)
-                        with path.open("w", encoding="utf-8", newline="\n") as updated:
-                            updated.write(json.dumps(entry, ensure_ascii=False) + "\n\n" + text)
-                            updated.flush()
-                            os.fsync(updated.fileno())
+                existing = read_source(destination)
+                result = {"existed": True, "savedAt": existing.get("savedAt")}
+                if replace and existing.get("summaryDigest") != entry.get("summaryDigest"):
+                    # Changing a summary or note does not create a new capture.
+                    for key in ("favorite", "note"):
+                        if key in existing:
+                            entry.setdefault(key, existing[key])
+                    if existing.get("savedAt"):
+                        entry["savedAt"] = existing["savedAt"]
+                    with path.open("w", encoding="utf-8", newline="\n") as updated:
+                        updated.write(json.dumps(entry, ensure_ascii=False) + "\n\n" + text)
+                        updated.flush()
+                        os.fsync(updated.fileno())
                     path.replace(destination)
-                    return {"existed": True, "updated": True}
-                return {"existed": True}
+                    result["updated"] = True
+                return result
             return {"existed": False}
         finally:
             path.unlink(missing_ok=True)
@@ -836,7 +842,18 @@ def save_source(request):
     text += f"\n[{label}]\n{summary}\n\n[抓取的网页正文]\n{body}\n"
     result = write_snapshot(folder, destination, entry, text, model or request.get("replaceSummary") is True)
     if request.get("attachToChat") is True:
-        attach_snapshot(thread, entry, destination, result)
+        linked = False
+        if result["existed"]:
+            try:
+                pages = all_pages(lambda cursor: list_native_source_page(thread, cursor, links_only=True))
+                linked = any(row.get("linkedSnapshotId") == destination.name and row["url"] == url for row in pages)
+            except (RequestError, OSError, ValueError, KeyError, TypeError):
+                # Older servers may only support add. Reuse the stable attachment identity.
+                pass
+        if linked:
+            result.update(attached=True, duplicate=not result.get("updated"))
+        else:
+            attach_snapshot(thread, entry, destination, result)
     if request.get("includeSnapshot") is True:
         result["snapshotId"] = destination.name
     return result
@@ -928,6 +945,54 @@ def repair_saved_markdown(body, *, legacy_links):
     return "\n\n".join(repaired)
 
 
+def snapshot_body(entry, content):
+    marker = "\n\n[抓取的网页正文]\n"
+    if isinstance(entry.get("summary"), str):
+        marker = "\n" + entry["summary"] + marker
+    return content.partition(marker)[2]
+
+
+def compare_snapshots(request):
+    thread = require_destination(request.get("threadId"))
+
+    def read(identifier):
+        path = snapshot_file(thread, identifier)
+        with open_archive(path) as stream:
+            entry = json.loads(stream.readline(100_000))
+            if not isinstance(entry, dict) or entry.get("kind") == "excerpt":
+                raise RequestError("只能对比网页正文。")
+            body = snapshot_body(entry, stream.read(300_000))
+            if not body:
+                raise RequestError("快照中没有网页正文。")
+            return web_url(entry.get("url")), body.splitlines(), entry.get("truncated") is True
+
+    old_url, old, old_partial = read(request.get("previousId"))
+    url, new, new_partial = read(request.get("snapshotId"))
+    if old_url != url:
+        raise RequestError("只能对比同一网页的快照。")
+    # Bound both the sequence matcher and the preview sent through native messaging.
+    truncated = old_partial or new_partial or max(len(old), len(new)) > 3000
+    changes = []
+    remaining = 24000
+    for line in difflib.unified_diff(old[:3000], new[:3000], n=1, lineterm=""):
+        if len(changes) >= 400 or len(line) > remaining:
+            if remaining and len(changes) < 400:
+                changes.append(line[:remaining])
+            truncated = True
+            break
+        changes.append(line)
+        remaining -= len(line)
+    check_scope(request.get("scope"))
+    return {"lines": changes[2:], "truncated": truncated}
+
+
+def obsidian_note(doc, entry, title, url):
+    properties = {"title": title, "source": url, "saved": str(entry.get("savedAt") or ""),
+                  "favorite": entry.get("favorite") is True, "tags": ["pagefolio"]}
+    fields = [key + ": " + json.dumps(value, ensure_ascii=False) for key, value in properties.items()]
+    return "---\n" + "\n".join(fields) + "\n---\n\n" + doc
+
+
 def export_markdown(entry, content, url):
     title = str(entry.get("title") or url).replace("\n", " ").replace("\r", " ")
     saved_at = str(entry.get("savedAt", "")).replace("\n", " ").replace("\r", " ")
@@ -953,10 +1018,7 @@ def export_markdown(entry, content, url):
             lines.append("部分内容在保存或生成摘要时已截断。")
         if isinstance(entry.get("note"), str) and entry["note"]:
             lines.extend(["## 备注", fenced_text(entry["note"])])
-        body_marker = "\n\n[抓取的网页正文]\n"
-        if isinstance(entry.get("summary"), str):
-            body_marker = "\n" + entry["summary"] + body_marker
-        body = content.partition(body_marker)[2]
+        body = snapshot_body(entry, content)
         if entry.get("linksTruncated"):
             lines.append("部分正文链接超过捕获上限，已保留链接文字。")
         body_format = entry.get("bodyFormat")
@@ -969,6 +1031,7 @@ def export_markdown(entry, content, url):
 
 
 def export_chat(request):
+    obsidian = request.get("format") == "obsidian"
     thread = thread_id(request.get("threadId"))
     name = string(request.get("chatName", ""), "聊天名称", 500, allow_empty=True)
     links = request.get("links", [])
@@ -1018,9 +1081,13 @@ def export_chat(request):
                         skipped += 1
                         continue
                     markdown = f"materials/{file.stem}.md"
+                    if obsidian:
+                        doc = obsidian_note(doc, entry, title, url)
+                        header.append(f"- [[materials/{file.stem}]] · {markdown_text(title)}")
+                    else:
+                        archive.writestr(f"snapshots/{file.name}", raw)
+                        header.append(f"- [{markdown_text(title)}]({markdown}) · {markdown_url(url)}")
                     archive.writestr(markdown, doc)
-                    archive.writestr(f"snapshots/{file.name}", raw)
-                    header.append(f"- [{markdown_text(title)}]({markdown}) · {markdown_url(url)}")
                     represented.add(url)
                     count += 1
                 remaining = {url: title for url, title in link_index.items() if url not in represented}
@@ -1033,7 +1100,7 @@ def export_chat(request):
                     header.extend(["", f"有 {skipped} 个快照无法读取。"])
                 if not count and not remaining:
                     raise RequestError("没有可导出的资料。")
-                archive.writestr("README.md", "\n".join(header) + "\n")
+                archive.writestr("Pagefolio.md" if obsidian else "README.md", "\n".join(header) + "\n")
             # Never overwrite an earlier export, even if a filename collides.
             os.link(path, final)
         finally:
@@ -1366,6 +1433,24 @@ def process_document(request, file):
         if file.stat().st_size > 5_000_000:
             raise RequestError("字幕文件过大。")
         result = subtitle_sections(file)
+    elif kind == "pdf" and "pdfText" in request:
+        result = request["pdfText"]
+        with file.open("rb") as stream:
+            if b"%PDF-" not in stream.read(1024):
+                raise RequestError("PDF 文件无效。")
+        pages = result.get("sections") if isinstance(result, dict) else None
+        if not isinstance(pages, list) or len(pages) > 1500:
+            raise RequestError("PDF 页数无效。")
+        previous = 0
+        for page in pages:
+            if not isinstance(page, dict) or not isinstance(page.get("label"), str) or not re.fullmatch(
+                    r"Page [1-9][0-9]{0,3}", page["label"]):
+                raise RequestError("PDF 页码无效。")
+            number = int(page["label"][5:])
+            if not previous < number <= 1500:
+                raise RequestError("PDF 页码无效。")
+            previous = number
+            string(page.get("text"), "PDF 文本", 120_000)
     else:
         executable = extractor_path()
         if not executable.is_file() or executable.is_symlink():
@@ -1784,6 +1869,8 @@ def dispatch(request):
             raise RequestError("来源分页标记无效。")
         start = int(cursor)
         return {"sources": links[start:start + 60], "nextCursor": str(start + 60) if start + 60 < len(links) else None}
+    if action == "compareSnapshots":
+        return compare_snapshots(request)
     if action == "backupExport":
         return backup_export(request)
     if action == "listSources":
@@ -1871,7 +1958,7 @@ def export_stream(stream, request, opening_bytes):
         action = frame.get("action")
         if action == "exportChatCommit":
             check_scope(request.get("scope"))
-            return export_chat({"threadId": thread, "chatName": chat_name, "links": links})
+            return export_chat({"threadId": thread, "chatName": chat_name, "links": links, "format": request.get("format")})
         batch = frame.get("links")
         if action != "exportChatLinks" or not isinstance(batch, list) or len(batch) > 32:
             raise RequestError("导出链接批次无效。")

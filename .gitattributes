@@ -1,0 +1,3 @@
+extension/vendor/pdfjs/*.mjs -text
+extension/vendor/pdfjs/LICENSE -text
+native/install.command text eol=lf

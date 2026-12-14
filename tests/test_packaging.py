@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import tempfile
@@ -21,6 +22,12 @@ class PackagingTests(unittest.TestCase):
             Path("package-lock.json"): json.dumps({
                 "version": "1.2.3", "packages": {"": {"version": "1.2.3"}}
             }).encode(),
+            Path("native/install.cmd"): b"@echo off",
+            Path("native/register.py"): b"# register",
+            Path("extension/vendor/pdfjs/pdf.min.mjs"): b"reader",
+            Path("extension/vendor/pdfjs/pdf.worker.min.mjs"): b"worker",
+            Path("extension/vendor/pdfjs/LICENSE"): b"PDF license",
+            Path("native/install.command"): b"#!/bin/sh",
             Path("native/host.py"): b'VERSION = "1.2.3"\n',
             Path("README.md"): b"English",
             Path("README.zh-CN.md"): b"Chinese",
@@ -29,11 +36,26 @@ class PackagingTests(unittest.TestCase):
             Path("tests/test_native.py"): b"# Test fixture",
         }
 
+    def test_pdfjs_distribution(self):
+        vendor = packaging.ROOT / "extension/vendor/pdfjs"
+        manifest = (vendor / "README.md").read_text(encoding="utf-8")
+        for name in ("pdf.min.mjs", "pdf.worker.min.mjs", "LICENSE"):
+            with self.subTest(name=name):
+                digest = hashlib.sha256((vendor / name).read_bytes()).hexdigest()
+                self.assertIn(f"/{name}` | `{digest}`", manifest)
+
     def test_version_consistency(self):
         self.assertEqual(packaging.package_version(self.frozen), "1.2.3")
         self.frozen[Path("package.json")] = b'{"version": "1.2.4"}'
         with self.assertRaises(ValueError):
             packaging.package_version(self.frozen)
+
+    def test_incomplete_package(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("native/install.cmd", "extension/vendor/pdfjs/pdf.worker.min.mjs"):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Missing package files"):
+                    files = {path: data for path, data in self.frozen.items() if path != Path(name)}
+                    packaging.build_archive(Path(folder), files, "1.2.3")
 
     def test_archive_contents(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -43,6 +65,8 @@ class PackagingTests(unittest.TestCase):
             with zipfile.ZipFile(root / full) as archive:
                 self.assertEqual(archive.read("README.zh-CN.md"), b"Chinese")
                 self.assertIn("native/host.py", archive.namelist())
+                self.assertEqual(archive.getinfo("native/install.command").create_system, 3)
+                self.assertTrue((archive.getinfo("native/install.command").external_attr >> 16) & 0o100)
                 self.assertEqual(archive.read("LICENSE"), b"License fixture")
                 self.assertNotIn("tests/test_native.py", archive.namelist())
                 self.assertFalse(any(name.endswith(".mcpb") for name in archive.namelist()))

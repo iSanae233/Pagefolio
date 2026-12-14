@@ -104,3 +104,13 @@ input[type="checkbox"] { accent-color:var(--accent); width:18px; height:18px; }
 .connection-message[data-error="true"] { color:var(--error); }
 #extension-id { user-select:all; overflow-wrap:anywhere; }
 #test-connection { color:var(--accent); font-size:14px; }
+
+#setup-guide { padding:14px 16px; background:var(--surface); border:1px solid var(--line); border-radius:10px; }
+#setup-guide summary { cursor:pointer; font-weight:650; color:var(--accent); }
+#setup-guide p, #setup-guide li { margin-top:10px; }
+#setup-guide ol { padding-left:22px; }
+#setup-guide p, #setup-guide a, #command-feedback { font-size:13px; }
+#setup-guide a, #upgrade-connector a { color:var(--accent); }
+#setup-platform { margin-left:10px; }
+#setup-command, #setup-installer { display:block; user-select:all; overflow-wrap:anywhere; background:var(--canvas); padding:10px; margin:8px 0; border-radius:6px; font-size:13px; }
+#copy-command { background:var(--accent); color:var(--surface); font-size:14px; }

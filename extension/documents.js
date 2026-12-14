@@ -31,3 +31,36 @@ export function captureLoadedCaptions() {
 export function documentText(entry) {
   return entry.sections.map(section => section.label + "\n" + section.text).join("\n\n");
 }
+
+// Load PDF.js only for a selected file. The worker and library ship in the extension.
+export async function pdfText(file) {
+  if (!file.size || file.size > 50 * 1024 * 1024) throw new Error("PDF size");
+  const pdf = await import("./vendor/pdfjs/pdf.min.mjs");
+  pdf.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdfjs/pdf.worker.min.mjs", import.meta.url).href;
+  const task = pdf.getDocument({
+    data: new Uint8Array(await file.arrayBuffer()),
+    isEvalSupported: false, useWasm: false, useWorkerFetch: false, disableFontFace: true,
+  });
+  try {
+    const doc = await task.promise;
+    const sections = [];
+    let remaining = 120000;
+    let truncated = doc.numPages > 1500;
+    for (let n = 1; n <= Math.min(doc.numPages, 1500); n++) {
+      if (!remaining) { truncated = true; break; }
+      const page = await doc.getPage(n);
+      const {items} = await page.getTextContent();
+      const text = items.map(item => (item.str || "") + (item.hasEOL ? "\n" : "")).join("").trim();
+      page.cleanup();
+      if (!text) continue;
+      const kept = text.slice(0, remaining).replace(/[\uD800-\uDBFF]$/, "");
+      if (kept) sections.push({label: "Page " + n, text: kept});
+      if (kept.length < text.length) { truncated = true; break; }
+      remaining -= kept.length;
+    }
+    if (!sections.length) throw new Error("Empty PDF");
+    return {sections, truncated};
+  } finally {
+    await task.destroy();
+  }
+}

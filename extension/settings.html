@@ -16,6 +16,7 @@
     </header>
     <div class="settings-layout">
       <nav aria-label="Settings">
+        <a href="#setup" data-text="setup">开始使用</a>
         <a href="#general" data-text="general">常规</a>
         <a href="#appearance" data-text="appearance">外观</a>
         <a href="#ai" data-text="aiSettings">AI</a>
@@ -24,6 +25,28 @@
         <a href="#data" data-text="dataSettings">数据</a>
       </nav>
       <div class="settings-content">
+        <section id="setup">
+          <details id="setup-guide">
+            <summary data-text="setupTitle">安装或升级 Codex 连接器</summary>
+            <p data-text="setupIntro"></p>
+            <ol>
+              <li data-text="setupFolder"></li>
+              <li><label for="setup-platform" data-text="setupPlatform"></label>
+                <select id="setup-platform">
+                  <option value="win">Windows</option><option value="mac">macOS</option><option value="linux">Linux</option>
+                </select>
+                <p data-text="setupCommand"></p>
+                <code id="setup-command"></code>
+                <button type="button" id="copy-command" data-text="copyCommand"></button>
+                <span id="command-feedback" role="status"></span>
+                <p data-text="setupInteractive"></p>
+                <code id="setup-installer"></code>
+              </li>
+              <li><a href="#connections" id="verify-setup" data-text="setupVerify"></a></li>
+            </ol>
+            <a href="#general" data-text="setupSkip"></a>
+          </details>
+        </section>
         <section id="general">
           <h2 data-text="general">常规</h2>
           <div class="setting-row"><div><label for="interface-language" data-text="language">界面语言</label><p data-text="languageHint">用于 Pagefolio 界面。</p></div>
@@ -49,6 +72,7 @@
           </div>
           <div class="setting-row"><span data-text="extensionId">扩展 ID</span><code class="connection-detail" id="extension-id"></code></div>
           <div class="setting-row"><span data-text="connectorVersion">连接器版本</span><span class="connection-detail" id="connector-version" role="status">…</span></div>
+          <div class="setting-row" id="upgrade-connector" hidden><p data-text="upgradeConnector"></p><a href="#setup" data-text="setupTitle"></a></div>
         </section>
         <section id="updates">
           <h2 data-text="updates">更新</h2>

@@ -40,6 +40,37 @@ async function request(action, args = {}) {
   return response.data;
 }
 
+const guide = document.getElementById("setup-guide");
+const platform = document.getElementById("setup-platform");
+const command = document.getElementById("setup-command");
+const commandFeedback = document.getElementById("command-feedback");
+platform.value = /Win/i.test(navigator.platform) ? "win" : /Mac/i.test(navigator.platform) ? "mac" : "linux";
+
+function showCommand() {
+  const python = platform.value === "win" ? "py -3" : "/usr/bin/python3";
+  command.textContent = python + " -I native/register.py " + chrome.runtime.id;
+  document.getElementById("setup-installer").textContent = {
+    win: "native/install.cmd", mac: "native/install.command", linux: "sh native/install.command",
+  }[platform.value];
+  commandFeedback.textContent = "";
+}
+
+function showGuide() {
+  if (location.hash === "#setup") guide.open = true;
+  if (location.hash === "#general") guide.open = false;
+}
+
+showCommand();
+showGuide();
+window.addEventListener("hashchange", showGuide);
+platform.addEventListener("change", showCommand);
+document.getElementById("copy-command").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(command.textContent);
+    commandFeedback.textContent = t("copied");
+  } catch { commandFeedback.textContent = t("copyManually"); }
+});
+
 const testConnection = document.getElementById("test-connection");
 document.getElementById("extension-id").textContent = chrome.runtime.id;
 let connectionInfo;
@@ -50,6 +81,8 @@ function renderConnection() {
   result.textContent = t(connectionState);
   result.dataset.error = String(!["connected", "connecting"].includes(connectionState));
   const info = connectionInfo;
+  document.getElementById("upgrade-connector").hidden = !info ||
+    (supportsConnector(info) && info.pdfText === true && info.snapshotDiff === true && info.obsidianExport === true);
   const details = [info?.version];
   if (info?.protocolVersion != null) details.push(t("protocolVersion", {version: info.protocolVersion}));
   else if (supportsConnector(info)) details.push(t("legacyConnector"));
@@ -57,6 +90,9 @@ function renderConnection() {
 }
 
 testConnection.addEventListener("click", refreshConnection);
+document.getElementById("verify-setup").addEventListener("click", () => {
+  if (!testConnection.disabled) refreshConnection();
+});
 
 async function refreshConnection() {
   const current = ++generation;

@@ -459,3 +459,10 @@ main { min-width: 0; overflow-y: auto; }
 #document-status[data-state="error"] { color:var(--error); }
 .preview-actions { flex-wrap:wrap; }
 @media(prefers-reduced-motion:reduce) { *, *::before, *::after { scroll-behavior:auto !important; animation-duration:0s !important; transition-duration:0s !important; } }
+
+.snapshot-diff strong { display:block; margin-bottom:8px; color:var(--muted); font-size:11px; }
+.snapshot-diff .source-preview-text { font-size:12px; line-height:1.65; }
+.snapshot-diff .diff-add { color:var(--connected); background:color-mix(in srgb, var(--connected) 9%, transparent); }
+.snapshot-diff .diff-remove { color:var(--error); background:color-mix(in srgb, var(--error) 9%, transparent); }
+.source-tools #source-search { grid-column:1 / -1; }
+.source-tools #export-chat { grid-column:1 / -1; justify-self:stretch; }

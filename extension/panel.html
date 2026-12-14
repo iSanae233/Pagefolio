@@ -57,7 +57,7 @@
       </button>
       <button id="save" class="primary" type="button" disabled data-text="savePage">保存网页</button>
     </div>
-    <p id="saved-indicator" class="saved-indicator" hidden data-text="savedAlready">已经保存</p>
+    <p id="saved-indicator" class="saved-indicator" hidden data-text="savedAlready">此网址已有快照</p>
     <p id="save-status" role="status"></p>
   </header>
 
@@ -158,6 +158,9 @@
           <select id="source-sort" aria-label="排序" data-label="sortSources">
             <option value="recent" data-text="sortRecent">最近保存</option><option value="title" data-text="sortTitle">标题</option>
             <option value="domain" data-text="sortDomain">网站</option><option value="favorite" data-text="sortFavorite">收藏优先</option>
+          </select>
+          <select id="export-format" data-label="exportFormat" hidden>
+            <option value="markdown">Markdown</option><option value="obsidian">Obsidian</option>
           </select>
           <button id="export-chat" class="text-button export-button" type="button" data-text="exportChat">导出此聊天</button>
         </div>

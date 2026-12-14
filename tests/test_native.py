@@ -6,6 +6,7 @@ import struct
 import tempfile
 import unittest
 import uuid
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,6 +26,7 @@ class CodexLibraryTests(unittest.TestCase):
         self.addCleanup(self.restore_paths)
         self.chats = []
         self.attachments = {}
+        self.add_calls = 0
         self.fail_attachment = False
         self.account = {"account": {"type": "chatgpt"}, "userId": "fixture-user",
                         "workspaceRouting": {"chatgptAccountId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
@@ -55,6 +57,7 @@ class CodexLibraryTests(unittest.TestCase):
             self.assertTrue(params["currentAccountOnly"])
             return {"data": self.chats, "nextCursor": None}
         if method == "thread/attachment/add":
+            self.add_calls += 1
             if self.fail_attachment:
                 raise host.RequestError("Fixture attachment unavailable")
             self.attachments[params["threadId"]][params["identityKey"]] = params.copy()
@@ -76,6 +79,84 @@ class CodexLibraryTests(unittest.TestCase):
                          body="Example text.", bodyFormat="markdown-v3",
                          overview={"lead": ["Example text."], "sections": []},
                          includeSnapshot=True, attachToChat=True)
+
+    def test_duplicate_and_relink(self):
+        first = self.save_page()
+        duplicate = self.save_page()
+        self.assertEqual(self.add_calls, 1)
+        self.assertTrue(duplicate["duplicate"])
+        self.assertEqual(duplicate["snapshotId"], first["snapshotId"])
+        self.call("unlinkSource", snapshotId=first["snapshotId"])
+        self.assertTrue(self.save_page()["attached"])
+        self.assertEqual(self.add_calls, 2)
+        self.assertEqual(len(self.call("listSources")), 1)
+
+    def test_summary_update_keeps_capture_time(self):
+        first = self.save_page()
+        original = self.call("listSources")[0]["savedAt"]
+        updated = self.call("saveSource", url="https://example.test/article", title="Example",
+                            body="Example text.", overview={"lead": ["Revised."], "sections": []},
+                            includeSnapshot=True, attachToChat=True, replaceSummary=True)
+        self.assertEqual(updated["snapshotId"], first["snapshotId"])
+        self.assertTrue(updated["updated"])
+        self.assertEqual(self.call("listSources")[0]["savedAt"], original)
+        self.assertEqual(updated["savedAt"], original)
+
+    def test_partial_capture_diff(self):
+        old = self.save_page()["snapshotId"]
+        new = self.call("saveSource", url="https://example.test/article", title="Example",
+                        body="Partial", overview={"lead": ["Partial"], "sections": []},
+                        truncated=True, includeSnapshot=True)["snapshotId"]
+        for previous, current in [(old, new), (new, old)]:
+            self.assertTrue(self.call("compareSnapshots", previousId=previous, snapshotId=current)["truncated"])
+
+    def test_history_comparison(self):
+        old = self.save_page()["snapshotId"]
+        def save(url):
+            return self.call("saveSource", url=url, title="Article", body="Updated text.",
+                             overview={"lead":["Changed."],"sections":[]}, includeSnapshot=True)["snapshotId"]
+        new = save("https://example.test/article")
+        result = self.call("compareSnapshots", previousId=old, snapshotId=new)
+        self.assertIn("-Example text.", result["lines"])
+        self.assertIn("+Updated text.", result["lines"])
+        self.assertFalse(result["truncated"])
+        with self.assertRaises(host.RequestError):
+            self.call("compareSnapshots", previousId=old, snapshotId=save("https://example.test/other"))
+        with self.assertRaises(host.RequestError):
+            self.call("compareSnapshots", previousId=old, snapshotId=new, scope="other")
+
+    def test_obsidian_export(self):
+        identifier = self.save_page()["snapshotId"]
+        self.call("editSource", snapshotId=identifier, favorite=True, note="Read later")
+        for fmt in ("obsidian", "markdown"):
+            result = self.call("exportChat", chatName="Study", links=[], format=fmt)
+            with zipfile.ZipFile(result["path"]) as archive:
+                note = archive.read("materials/" + Path(identifier).stem + ".md").decode()
+                if fmt == "obsidian":
+                    self.assertTrue(note.startswith("---\n"))
+                    self.assertIn('source: "https://example.test/article"', note)
+                    self.assertIn("favorite: true", note)
+                    self.assertIn("Read later", note)
+                    self.assertIn("[[materials/",archive.read("Pagefolio.md").decode())
+                    self.assertNotIn("snapshots/" + identifier, archive.namelist())
+                else:
+                    self.assertTrue(note.startswith("# "))
+                    self.assertIn("snapshots/" + identifier, archive.namelist())
+
+    def test_browser_extracted_pdf(self):
+        path = self.root / "sample.pdf"
+        path.write_bytes(b"%PDF-1.4\nfixture")
+        page = {"label":"Page 2", "text":"Hello PDF"}
+        request = {**self.context, "title":"sample.pdf", "pdfText":{"sections":[page]}}
+        entry = host.process_document(request, path)
+        self.assertEqual(entry["sections"], [page])
+        self.assertEqual(self.call("readDocument", documentId=entry["id"])["sections"], [page])
+        for invalid in [[page, page], [{"label":"Page 0","text":"Invalid"}], [], [None]]:
+            with self.assertRaises(host.RequestError):
+                host.process_document({**request, "pdfText":{"sections":invalid}},path)
+        path.write_bytes(b"invalid")
+        with self.assertRaises(host.RequestError):
+            host.process_document(request, path)
 
     def test_read_edit_backup_restore(self):
         saved = self.save_page()

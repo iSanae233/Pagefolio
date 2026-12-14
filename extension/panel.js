@@ -1,5 +1,5 @@
 import { availableUpdate, checkUpdates } from "./updates.js";
-import { captureLoadedCaptions, documentText } from "./documents.js";
+import { captureLoadedCaptions, documentText, pdfText } from "./documents.js";
 import { cacheGet, cachePut, cacheGeneration, summaryKey } from "./cache.js";
 import { connectorIssue, connectReader, transferFile } from "./native.js";
 import { locatePassage, pageIdentity, passageURL, readPageSelection, savedPassage } from "./anchors.js";
@@ -402,7 +402,10 @@ async function verifyConnectionOnce(generation) {
       return false;
     }
     const eligibilityChanged = next.summaryAvailable !== connectorCapabilities?.summaryAvailable;
+    const toolsChanged = next.snapshotDiff !== connectorCapabilities?.snapshotDiff
+      || next.obsidianExport !== connectorCapabilities?.obsidianExport;
     connectorCapabilities = next;
+    if (toolsChanged && displayedSources.length) applySourceFilter();
     if (eligibilityChanged) {
       loadModels().then(() => restoreSummary(currentPage, true)).catch(() => {});
     }
@@ -697,6 +700,44 @@ async function jumpToPassage(url, target, fromExcerpt = false) {
   }
 }
 
+function comparison(source, previous, threadId, scope) {
+  const details = create("details");
+  details.className = "snapshot-diff";
+  const toggle = localizedText(create("summary"), "comparePrevious");
+  toggle.className = "text-button preview-toggle";
+  const body = create("div");
+  body.className = "source-preview";
+  const active = () => details.isConnected && activeSelection(threadId, scope);
+  let loaded = false;
+  details.append(toggle, body);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || loaded || !active()) return;
+    loaded = true;
+    body.replaceChildren(localizedText(create("p"), "previewLoading"));
+    try {
+      if (!await verifyConnection() || !active()) throw new Error();
+      const diff = await host("compareSnapshots", {threadId, scope, snapshotId: source.snapshotId, previousId: previous.snapshotId});
+      if (!active()) return;
+      const date = item => new Date(item.savedAt).toLocaleString(language);
+      body.replaceChildren(create("strong", t("diffDates", {from:date(previous), to:date(source)})));
+      const lines = create("pre");
+      lines.className = "source-preview-text";
+      for (const line of diff.lines) {
+        const row = create("span", line + "\n");
+        if (line.startsWith("+")) row.className = "diff-add";
+        if (line.startsWith("-")) row.className = "diff-remove";
+        lines.append(row);
+      }
+      body.append(lines);
+      if (diff.truncated || !diff.lines.length) body.append(localizedText(create("p"), diff.truncated ? "diffCut" : "sameBody"));
+    } catch {
+      loaded = false;
+      body.replaceChildren(localizedText(create("p"), "previewFailed"));
+    }
+  });
+  return details;
+}
+
 function sourcePreview(source, threadId) {
   const scope = connectorScope;
   const active = () => activeSelection(threadId, scope);
@@ -948,7 +989,23 @@ function applySourceFilter() {
     if (sort === "favorite" && Boolean(a.favorite) !== Boolean(b.favorite)) return Number(b.favorite) - Number(a.favorite);
     return (b.savedAt ?? "").localeCompare(a.savedAt ?? "");
   });
-  element("source-list").replaceChildren(...filtered.map(source => sourceRow(source, displayedSourceThread)));
+  element("export-format").hidden = !connectorCapabilities?.obsidianExport;
+  const previous = new Map();
+  if (connectorCapabilities?.snapshotDiff) {
+    const last = new Map();
+    const history = displayedSources.filter(item => item.snapshotId && item.kind !== "excerpt" && item.savedAt);
+    for (const item of history.sort((a, b) => a.savedAt.localeCompare(b.savedAt))) {
+      previous.set(item, last.get(item.url));
+      last.set(item.url, item);
+    }
+  }
+  element("source-list").replaceChildren(...filtered.map(source => {
+    const row = sourceRow(source, displayedSourceThread);
+    if (previous.get(source)) {
+      row.append(comparison(source, previous.get(source), displayedSourceThread, connectorScope));
+    }
+    return row;
+  }));
   status("source-filter-status", query || type
     ? msg(filtered.length ? "sourceFilterCount" : "sourceFilterEmpty", {
       count: filtered.length, total: displayedSources.length,
@@ -996,7 +1053,8 @@ function exportFromCache(threadId, chatName, sources) {
       reject(new Error(chrome.runtime.lastError?.message || "Export connection closed."));
     });
     try {
-      port.postMessage({ action: "exportChatBegin", ...context(), threadId, chatName });
+      const format = connectorCapabilities?.obsidianExport ? element("export-format").value : "markdown";
+      port.postMessage({ action: "exportChatBegin", ...context(), threadId, chatName, format });
       sendExportLinks(port, sources);
       port.postMessage({ action: "exportChatCommit" });
     } catch (error) {
@@ -1130,7 +1188,7 @@ async function copyOverview() {
 async function savePage(summaryOnly = false) {
   const page = currentPage, threadId = chat.value, scope = connectorScope;
   if (!page || !threadId || chat.disabled || saving || !await verifyConnection()
-      || page !== currentPage || !activeSelection(threadId, scope)) return;
+      || saving || page !== currentPage || !activeSelection(threadId, scope)) return;
   const version = captureVersion;
   const { url, title, archived } = currentPage;
   const truncated = currentPage.truncated || archived.truncated;
@@ -1149,7 +1207,9 @@ async function savePage(summaryOnly = false) {
       summaryModel: summary?.model, summaryMode: summary?.mode, summaryLanguage: summary?.language, summaryTruncated: Boolean(summary && (truncated || summary.inputTruncated)),
     });
     if (version === captureVersion && threadId === chat.value) {
-      if (result.attached) {
+      if (result.duplicate) {
+        status(feedback, msg("alreadyAttached", {chat: destinationName}), "success");
+      } else if (result.attached) {
         status(feedback, msg(summaryOnly ? "savedSummaryTo" : "savedPageTo", {
           chat: destinationName, summary: msg(summary ? "aiSummaryType" : "localSummaryType"),
         }), "success");
@@ -1158,7 +1218,7 @@ async function savePage(summaryOnly = false) {
       }
     }
     if (connectorScope === scope) await updateSavedSource(threadId, {
-      url, title, snapshotId: result.snapshotId, savedAs, savedAt: new Date().toISOString(), summaryModel: summary?.model,
+      url, title, snapshotId: result.snapshotId, savedAs, savedAt: result.savedAt || new Date().toISOString(), summaryModel: summary?.model,
       association: result.attached === true ? "linked" : result.attached === false ? "local" : "unknown",
     }, scope);
   } catch (error) {
@@ -1211,7 +1271,7 @@ async function storeExcerpt(event) {
   const excerpt = draftExcerpt;
   const threadId = chat.value, scope = connectorScope;
   if (!excerpt || !threadId || chat.disabled || saving || !await verifyConnection()
-      || draftExcerpt !== excerpt || !activeSelection(threadId, scope)) return;
+      || saving || draftExcerpt !== excerpt || !activeSelection(threadId, scope)) return;
   const destinationName = selectedChatName();
   saving = true;
   updateSave();
@@ -1407,7 +1467,8 @@ async function loadDocuments() {
 
 async function importDocument(file, url = "") {
   const threadId = chat.value, scope = connectorScope;
-  if (!file || documentBusy || !threadId || !await verifyConnection() || !activeSelection(threadId, scope)) return;
+  if (!file || documentBusy || !threadId || !await verifyConnection()
+      || documentBusy || !activeSelection(threadId, scope)) return;
   if (url) {
     try {
       const parsed = new URL(url);
@@ -1421,7 +1482,21 @@ async function importDocument(file, url = "") {
   documentBusy = true;
   status("document-status", msg("documentImporting"));
   try {
-    const imported = await transferFile("documentBegin", { ...context(), threadId, url }, file, 50 * 1024 * 1024);
+    const params = { scope, threadId, url };
+    if (/\.pdf$/i.test(file.name) && !connectorCapabilities.pdf) {
+      if (!connectorCapabilities.pdfText) {
+        status("document-status", msg("upgradeConnector"), "error");
+        return;
+      }
+      try {
+        params.pdfText = await pdfText(file);
+      } catch {
+        status("document-status", msg("pdfUnreadable"), "error");
+        return;
+      }
+      if (!activeSelection(threadId, scope) || !await verifyConnection() || !activeSelection(threadId, scope)) return;
+    }
+    const imported = await transferFile("documentBegin", params, file, 50 * 1024 * 1024);
     if (activeSelection(threadId, scope)) {
       await loadDocuments();
       status("document-status", msg(!imported.attached ? "attachRetry" : "documentImported"), imported.attached ? "success" : "error");

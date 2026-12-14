@@ -43,8 +43,13 @@ jobs:
         run: python -B -m unittest discover -s tests -v
 
       - run: npm ci --ignore-scripts
-      - name: Chrome regression tests
+      - name: Build and unpack native platform ZIP
+        run: |
+          python -B scripts/package_ci.py --output dist/ci
+          python -c "import pathlib, zipfile; zipfile.ZipFile(next(pathlib.Path('dist/ci').glob('*.zip'))).extractall('dist/unpacked')"
+      - name: Chrome regression tests against packaged extension
         env:
+          PAGEFOLIO_EXTENSION: dist/unpacked/extension
           SCREENSHOT: ${{ runner.temp }}/pagefolio-settings.png
         run: node tests/browser.cjs
 
@@ -74,7 +79,7 @@ jobs:
 
       - name: Check JavaScript and Python syntax
         run: |
-          find extension tests -type f \( -name '*.js' -o -name '*.cjs' \) -print0 |
+          find extension tests -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) -print0 |
             xargs -0 -n 1 node --check
           python -m compileall -q native scripts tests
 

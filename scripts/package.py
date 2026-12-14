@@ -37,7 +37,8 @@ def zip_bytes(destination, files):
         for name, content in sorted(files.items()):
             info = zipfile.ZipInfo(name, (2026, 12, 2, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o100644 << 16
+            info.create_system = 3  # Preserve Unix executable bits even when packaging on Windows.
+            info.external_attr = (0o100755 if name == "native/install.command" else 0o100644) << 16
             archive.writestr(info, content)
     with zipfile.ZipFile(destination) as archive:
         assert archive.testzip() is None
@@ -69,6 +70,12 @@ def build_archive(stage, frozen, version, suffix=""):
     documentation = {"README.md", "README.zh-CN.md", "CHANGELOG.md", "LICENSE", "LICENSE.md"}
     full = {path.as_posix(): content for path, content in frozen.items()
             if path.parts[0] in ("extension", "native") or str(path) in documentation}
+    required = {"native/install.command", "native/install.cmd", "native/register.py",
+                "extension/vendor/pdfjs/pdf.min.mjs", "extension/vendor/pdfjs/pdf.worker.min.mjs",
+                "extension/vendor/pdfjs/LICENSE"}
+    missing = sorted(name for name in required if not full.get(name))
+    if missing:
+        raise ValueError("Missing package files: " + ", ".join(missing))
     zip_bytes(stage / zip_name, full)
     return zip_name
 

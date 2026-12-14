@@ -73,20 +73,58 @@ def register_windows(destination):
         winreg.SetValueEx(handle, "", 0, winreg.REG_SZ, str(destination))
 
 
+def previous_settings(root, manifest):
+    try:
+        data = json.loads(manifest.read_bytes())
+        origins = data["allowed_origins"]
+        if data["name"] != HOST or not isinstance(origins, list) or len(origins) != 1:
+            return None, None
+        match = re.fullmatch(r"chrome-extension://([a-p]{32})/", origins[0])
+        if not match:
+            return None, None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None, None
+    try:
+        saved = Path(json.loads((root / "codex.json").read_bytes()))
+        if saved.is_absolute() and saved.is_file():
+            return match[1], str(saved)
+    except (OSError, ValueError, TypeError):
+        pass
+    return match[1], None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("extension_id", help="ID shown on chrome://extensions")
+    parser.add_argument("extension_id", nargs="?", help="ID shown on chrome://extensions")
     parser.add_argument("--codex", help="Path to the local Codex executable")
     args = parser.parse_args()
     if sys.version_info < (3, 9):
         parser.error("Pagefolio requires Python 3.9 or newer.")
-    if not re.fullmatch(r"[a-p]{32}", args.extension_id):
-        parser.error("Expected a Chrome extension ID with 32 letters from a to p.")
-
     root, manifest_dir = locations()
+    destination = manifest_dir / f"{HOST}.json"
+    previous_id, previous_codex = previous_settings(root, destination)
+    interactive = args.extension_id is None
+    if interactive:
+        print("Pagefolio · Install or upgrade / 安装或升级")
+        default = f" [{previous_id}]" if previous_id else ""
+        args.extension_id = input(f"Chrome extension ID / 扩展 ID{default}: ").strip() or previous_id
+    if not re.fullmatch(r"[a-p]{32}", args.extension_id or ""):
+        parser.error("Expected a Chrome extension ID with 32 letters from a to p.")
     if not root.is_absolute():
         parser.error("Expected an absolute application data directory.")
-    codex = find_codex(args.codex)
+    path = args.codex or (previous_codex if previous_id == args.extension_id else None)
+    try:
+        codex = find_codex(path)
+    except SystemExit:
+        if not interactive:
+            raise
+        codex = None
+    if interactive:
+        value = input(f"Codex path / 程序路径 [{codex or 'required'}]: ").strip().strip('"')
+        codex = find_codex(value or codex)
+        print(f"{args.extension_id} → {codex}")
+        if input("Install for this user? / 确认安装？ [y/N] ").strip().lower() != "y":
+            return
     source = Path(__file__).resolve().with_name("host.py")
     host = root / "host.py"
     install(root / "codex.json", json.dumps(str(codex)).encode(), 0o600)
@@ -114,7 +152,6 @@ def main():
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{args.extension_id}/"],
     }
-    destination = manifest_dir / f"{HOST}.json"
     install(destination, (json.dumps(manifest, indent=2) + "\n").encode(), 0o600)
     if os.name == "nt":
         register_windows(destination)

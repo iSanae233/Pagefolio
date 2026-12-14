@@ -37,7 +37,8 @@ No separate Pagefolio subscription or hosted backend is required. Optional AI su
 | Local page overview, navigation and copying | Yes | Yes | Yes |
 | Settings and release checks | Yes | Yes | Yes |
 | Codex integration, local archives, subtitles and backups | Connector (beta) | Connector | Connector (beta) |
-| PDF extraction and OCR | — | Connector and media helper | — |
+| PDF text extraction | PDF.js + connector | PDFKit or PDF.js + connector | PDF.js + connector |
+| Image OCR | — | Connector and Vision | — |
 
 ### Install the extension
 
@@ -47,6 +48,10 @@ No separate Pagefolio subscription or hosted backend is required. Optional AI su
 4. Open a regular webpage and click the Pagefolio toolbar icon. You can use the local overview even if the connector status reads **Unavailable**.
 
 ### Optional Codex connector
+
+On first install, **Get started** opens automatically. Skip it for local reading. To connect, open a terminal in the extracted project root and paste the command shown in **Settings → Get started**. It already includes your Chrome extension ID. Then click **Test your connection**.
+
+For interactive setup, run `native/install.cmd` on Windows, `native/install.command` on macOS or `sh native/install.command` on Linux. You can also start `native/register.py` without arguments. Review the ID and executable before confirming. Re-running the installer for the same extension reuses the existing Codex path and leaves library settings and saved data in place. Use the installer from the new package to upgrade. To roll back, register the previous package and restore its extension directory.
 
 Install Python 3.9+ and sign in to a compatible Codex installation. Copy the extension ID from Chrome, then run the command for your OS in the project root. Replace the example ID and executable paths with your own.
 
@@ -68,7 +73,7 @@ A signed CRX may also be distributed with a release. Whether direct CRX installa
 
 Open **Settings → Connection → Test connection**. The panel shows the extension ID, connector version and protocol. A missing host calls for registration with the displayed ID. If the Codex executable moved, register its new path with `--codex`. If the workspace cannot be verified, check sign-in and App Server compatibility. A model-list failure can be retried without reinstalling the connector.
 
-Pagefolio 1.2.1 accepts protocol 1 and recognizes pre-protocol connectors 1.1.0 and 1.2.0. A matching protocol does not guarantee access to every Codex feature. The extension checks account scope and AI summary availability separately.
+Pagefolio 1.3.0 accepts protocol 1 and recognizes pre-protocol connectors 1.1.0 and 1.2.0. A matching protocol does not guarantee access to every Codex feature. The extension checks account scope and AI summary availability separately.
 
 ### Check for updates
 
@@ -97,7 +102,7 @@ Sources displays browser-accessible web resources associated with the selected c
 
 The Documents tab is separate from web Sources. Select a destination and import a supported file (up to 50 MiB).
 
-- **PDF:** Extract existing text with PDFKit and preview individual pages. Image-only scanned PDFs require a separate OCR workflow; encrypted PDFs are not supported.
+- **PDF:** Pagefolio prefers PDFKit when installed. Otherwise the [bundled PDF.js reader](extension/vendor/pdfjs/README.md) extracts text on your device. Install the 1.3.0 connector for the fallback. It reads up to 1,500 pages and 120,000 UTF-16 code units. The original PDF is stored with the extracted text. Image-only scanned PDFs require a separate OCR workflow; encrypted PDFs are not supported.
 - **Images:** Extract text with the macOS Vision framework. Chinese and English OCR are supported on macOS 13 and later.
 - **Subtitles:** Import SRT/VTT files or capture text tracks already loaded in an authorized browser tab. Pagefolio does not download remote subtitles, and some video players do not expose their captions as standard text tracks.
 
@@ -117,6 +122,12 @@ Imported materials can be previewed and summarized, and their originals remain a
   ```
 
 The storage location can be changed in Settings. Existing archives remain in place; use the backup and restore workflow to migrate them.
+
+### Snapshot history and export
+
+With the 1.3.0 connector, saving the same URL and body reuses the snapshot. Pagefolio checks the existing attachment and retries missing links. A changed body creates a separate snapshot. **Sources → Compare previous** shows the changes against the preceding saved version of that URL in the selected chat. The preview compares the first 3,000 lines and displays up to 400 diff lines or 24,000 characters. It only compares saved captures.
+
+For Obsidian, choose **Sources → Obsidian → Export chat sources**. Extract the ZIP into a new folder in your vault and open `Pagefolio.md`. Notes under `materials/` include title, source URL, capture time, favorite status and a Pagefolio tag in YAML frontmatter. The index links to those notes and lists other URLs. Use the standard Markdown ZIP to keep raw snapshots or a backup for restoration.
 
 ### Export and backup
 
