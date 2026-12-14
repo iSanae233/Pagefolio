@@ -8,7 +8,7 @@ English · [简体中文](README.zh-CN.md)
 
 [![Check and package](https://github.com/iSanae233/Pagefolio/actions/workflows/ci.yml/badge.svg)](https://github.com/iSanae233/Pagefolio/actions/workflows/ci.yml)
 
-Pagefolio is a Chrome side panel extension for macOS that brings web reading, AI summaries, and research materials into one workspace. Capture a webpage, explore its key ideas, highlight relevant passages, and save the source to a selected Codex project and chat.
+Pagefolio brings a reading outline to the Chrome side panel on Windows, macOS and Linux. Jump from a key point to the original passage or copy a local summary without leaving the page. The optional Codex connector also lets you generate AI summaries and save sources to a specific project and chat.
 
 Your saved materials remain accessible as local files, independently of the extension.
 
@@ -30,32 +30,53 @@ No separate Pagefolio subscription or hosted backend is required. Optional AI su
 
 ### Requirements
 
-- macOS
-- Google Chrome 116 or later
-- System Python 3.9 or later (`/usr/bin/python3`)
-- The ChatGPT desktop app, installed at `/Applications/ChatGPT.app` and signed in, for Codex integration
-- Xcode Command Line Tools for the optional PDF and OCR helper (`xcode-select --install`)
+**Google Chrome 116+ on Windows, macOS or Linux** is all you need for the browser extension. Python and a Codex account are optional.
 
-### Installation
+| Feature | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Local page overview, navigation and copying | Yes | Yes | Yes |
+| Settings and release checks | Yes | Yes | Yes |
+| Codex integration, local archives, subtitles and backups | Connector (beta) | Connector | Connector (beta) |
+| PDF extraction and OCR | — | Connector and media helper | — |
+
+### Install the extension
 
 1. Obtain the source code, or download and extract the release ZIP from [GitHub Releases](https://github.com/iSanae233/Pagefolio/releases) once published.
 2. Open `chrome://extensions` in Chrome and enable **Developer mode**.
 3. Select **Load unpacked** and choose the project's `extension/` directory.
-4. Copy the extension ID shown on the Pagefolio card. In the project root, register the local connector:
+4. Open a regular webpage and click the Pagefolio toolbar icon. You can use the local overview even if the connector status reads **Unavailable**.
 
-   ```sh
-   /usr/bin/python3 -I native/register.py YOUR_EXTENSION_ID
-   ```
+### Optional Codex connector
 
-5. Open a regular webpage and click the Pagefolio toolbar icon to start reading it in the side panel.
+Install Python 3.9+ and sign in to a compatible Codex installation. Copy the extension ID from Chrome, then run the command for your OS in the project root. Replace the example ID and executable paths with your own.
 
-The registration script installs a native messaging host restricted to the extension ID and attempts to build the optional PDF/OCR helper. It does not require a continuously running server.
+| Platform | Registration command |
+| --- | --- |
+| Windows (PowerShell) | `py -3 -I native/register.py YOUR_EXTENSION_ID --codex "C:\path\to\codex.exe"` |
+| Linux | `/usr/bin/python3 -I native/register.py YOUR_EXTENSION_ID --codex /absolute/path/to/codex` |
+| macOS | `/usr/bin/python3 -I native/register.py YOUR_EXTENSION_ID` |
+
+- **Windows and Linux (beta)** use a local Codex executable supporting `app-server --listen stdio://`. Omit `--codex` if the native executable is on PATH. Use the actual Windows executable rather than a package manager's `.cmd` wrapper. On Linux, install Python Tk for the folder picker and xdg-utils for desktop links.
+- **macOS** defaults to the Codex bundled with `/Applications/ChatGPT.app`. Install Xcode Command Line Tools for the PDF and OCR helper.
+- Registration is per user and restricted to the supplied extension ID. On Windows it registers the Chrome host under HKCU. On Linux it uses the Google Chrome configuration directory. Re-register if the executable moves. Reopen the panel and check **Settings → Connection**.
+
+Codex builds vary. Chat access requires a verifiable account and workspace. AI summaries require compatible workspace routing, and native Sources require attachment support. A local snapshot is retained if attachment fails. Opening a chat requires an installed handler for `codex://`. CI uses simulated accounts and does not establish compatibility with every Codex build.
 
 A signed CRX may also be distributed with a release. Whether direct CRX installation is permitted depends on Chrome's installation policy. If the extension ID changes, register the connector again with the new ID.
 
-### Upgrade
+### Check for updates
 
-For an unpacked installation, keep the existing extension directory, update its contents, and select **Reload** in Chrome's extension manager. Run the registration command again to update the local connector. The installed connector version is displayed in Pagefolio Settings. Version 1.1.0 uses Codex exclusively; existing Codex selections, caches, snapshots and exports are retained. Legacy standalone-library material is left untouched.
+Use **Settings → Updates → Check for updates** at any time. Automatic checks are off by default. If enabled, Pagefolio checks when you enable the setting and when you open the side panel or settings, at most once every 24 hours. A dot on the settings button links to the new version. Manual checks bypass the cache.
+
+Pagefolio requests the latest public stable release from GitHub without sending reading data, chat details, credentials or local files. GitHub can see standard request metadata including your IP address. Pagefolio stores the check time, result and available ZIP digest locally, keeping the last known update if a check fails. Prereleases, tags alone and Actions artifacts do not trigger update prompts.
+
+### Upgrade an unpacked installation
+
+1. Download `Pagefolio-vX.Y.Z.zip` from the linked GitHub release. When GitHub provides the asset digest, select **Verify a local ZIP** to compare SHA-256 locally (32 MiB limit). A match confirms file integrity against GitHub’s record. It cannot independently authenticate the publisher. Never install a mismatched archive.
+2. Back up `extension/` and `native/`, close the panel and replace the files in place. Keep the same extension path and ID.
+3. Select **Reload** in `chrome://extensions`. If you use the connector, register it from the new directory before reloading and check its version in **Settings → Connection**. Pagefolio 1.2.0 also accepts the 1.1.0 connector. To roll back, restore both directories, register the previous connector if applicable and reload again.
+
+Downloads and installation are manual. Upgrades retain Codex selections, caches, snapshots and exports. Legacy standalone-library material stays in place.
 
 ## How it works
 
@@ -119,6 +140,8 @@ Browser tests use an isolated Chrome instance with synthetic content and mocked 
 
 [GitHub Actions](https://github.com/iSanae233/Pagefolio/actions/workflows/ci.yml) runs on pushes to `main`, pull requests, version tags, and manual runs. It checks JavaScript and Python syntax, compiles the macOS PDF/OCR helper, runs Chrome and native/media regression tests, and uploads an unsigned ZIP package with SHA-256 checksums and the source commit.
 
+Windows and Linux run connector tests and Chrome tests against the extension source. macOS runs the same tests against the extracted ZIP. These tests simulate extension and native messaging APIs, including an unavailable connector. The workflow verifies the manifest version and entry files, then uploads the package only after all tests pass.
+
 Download the CI artifact from a successful workflow run. The `-ci` archives are test builds, not signed or manually security-reviewed releases. To reproduce them from a clean checkout:
 
 ```sh
@@ -129,6 +152,6 @@ Signed CRX release packaging remains local and requires a complete manual securi
 
 ## Project status
 
-Pagefolio v1.1.0 targets macOS, Chrome, and Codex. Codex integration relies on the locally installed desktop application; compatibility may change as its interfaces evolve. Other operating systems and AI application integrations are not currently supported.
+Pagefolio v1.2.0 supports desktop Chrome. Codex integration depends on the local App Server and may change as its interfaces evolve.
 
 Pagefolio is an independent project and is not affiliated with OpenAI or Google.

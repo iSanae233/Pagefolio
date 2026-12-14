@@ -83,6 +83,18 @@ button:disabled, select:disabled { opacity: .58; cursor: default; }
   line-height: 1;
 }
 .icon-button:hover:enabled { color: var(--accent); }
+.settings-button.has-update { position: relative; }
+.settings-button.has-update::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--surface);
+}
 .settings-icon { display: grid; gap: 4px; width: 15px; }
 .settings-icon i {
   position: relative;

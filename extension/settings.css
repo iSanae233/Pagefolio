@@ -87,3 +87,15 @@ input[type="checkbox"] { accent-color:var(--accent); width:18px; height:18px; }
   nav { position:static; flex-direction:row; flex-wrap:wrap; gap:2px; padding-top:12px; }
   nav a { padding:5px 8px; }
 }
+
+.version, #release-link { color:var(--accent); font-weight:650; text-decoration:none; }
+.version:hover, #release-link:hover { text-decoration:underline; }
+.version { padding:4px 10px; border:1px solid var(--line); border-radius:20px; }
+#updates:target h2, #update-status[data-state="available"] { color:var(--accent); }
+.update-summary { flex:1 1 170px; min-width:0; }
+#update-status[data-state="error"], #verification[data-error="true"] { color:var(--error); }
+#release { background:color-mix(in srgb, var(--accent) 5%, var(--surface)); }
+#release-link { justify-self:start; }
+#verification { margin-top:6px; }
+#check-updates, #verify-zip { color:var(--accent); font-size:14px; }
+#updates button:hover:enabled { border-color:var(--accent); }

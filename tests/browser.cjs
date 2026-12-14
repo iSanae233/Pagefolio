@@ -3,9 +3,115 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { chromium } = require("playwright");
 
-const root = path.resolve(__dirname, "../extension");
+const root = process.env.PAGEFOLIO_EXTENSION || path.resolve(__dirname, "../extension");
+const manifest = require(path.resolve(root, "manifest.json"));
+const { version } = manifest;
+
+async function checkExtensionFiles() {
+  assert.equal(version, require("../package.json").version);
+  const files = [
+    manifest.background.service_worker, manifest.side_panel.default_path, manifest.options_ui.page,
+    ...Object.values(manifest.icons), ...Object.values(manifest.action.default_icon),
+  ];
+  for (const file of new Set(files)) {
+    const info = await fs.stat(path.join(root, file));
+    assert.ok(info.isFile() && info.size > 0, `Missing or empty extension file: ${file}`);
+  }
+}
 const address = "https://pagefolio.test/article";
 const chatId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+async function testUpdates(context, page) {
+  const endpoint = "https://api.github.com/repos/iSanae233/Pagefolio/releases/latest";
+  const zip = Buffer.from("Pagefolio test archive");
+  const digest = require("node:crypto").createHash("sha256").update(zip).digest("hex");
+  const latest = {
+    tag_name:"v1.10.0", draft:false, prerelease:false, html_url:"https://example.org/",
+    assets:[{name:"Pagefolio-v1.10.0.zip", state:"uploaded", digest:"sha256:" + digest}],
+  };
+  let response = {status:404};
+  let requests = 0;
+  await context.route("https://api.github.com/**", async route => {
+    ++requests;
+    const request = route.request();
+    assert.equal(request.url(),endpoint);
+    assert.equal(request.method(),"GET");
+    assert.equal(request.headers().referer,undefined);
+    assert.equal(request.headers().cookie,undefined);
+    if (response.offline) return route.abort("internetdisconnected");
+    await route.fulfill({...response,headers:{"access-control-allow-origin":"*"}});
+  });
+  const check = page.locator("#check-updates");
+  const auto = page.locator("#auto-check");
+  const status = page.locator("#update-status");
+  await page.evaluate(()=>localStorage.setItem("connectorVersion","1.1.0"));
+  await page.reload();
+  await page.locator("#connector-version").filter({hasText:/^1\.1\.0$/}).waitFor();
+  await status.filter({hasText:"Installed version"}).waitFor();
+  assert.equal(await auto.isChecked(),false);
+  assert.equal(requests,0);
+  assert.equal(await page.locator(".version").textContent(),"v"+version);
+  await auto.check();
+  await status.filter({hasText:"No public release"}).waitFor();
+  await page.reload();
+  await status.filter({hasText:"No public release"}).waitFor();
+  assert.equal(requests,1);
+  response = {json:{...latest,tag_name:"v"+version}};
+  await check.click();
+  await status.filter({hasText:"No newer release"}).waitFor();
+  assert.equal(await page.locator("#release").isVisible(),false);
+  response = {json:latest};
+  await page.evaluate(async()=>{
+    const {checkUpdates, availableUpdate, supportsConnector}=await import("/updates.js");
+    const {releaseCheck}=await chrome.storage.local.get("releaseCheck");
+    releaseCheck.checkedAt-=86400001;
+    await chrome.storage.local.set({releaseCheck});
+    await Promise.all([checkUpdates(),checkUpdates()]);
+    if(availableUpdate({version:"1.1.9"}) || availableUpdate({version:"1.10.0/evil"}) ||
+      !supportsConnector(chrome.runtime.getManifest().version) || supportsConnector("0.9.0")) throw new Error("Version checks failed");
+  });
+  assert.equal(requests,3);
+  await page.goto("https://pagefolio.test/panel.html");
+  await page.locator("#settings.has-update").waitFor();
+  assert.match(await page.locator("#settings").getAttribute("aria-label"),/1\.10\.0/);
+  await page.locator("#settings").click();
+  await page.waitForURL("**/settings.html#updates");
+  const link = page.locator("#release-link");
+  await link.waitFor();
+  assert.equal(await link.getAttribute("href"),"https://github.com/iSanae233/Pagefolio/releases/tag/v1.10.0");
+  assert.equal(requests,3);
+  const choose = buffer => page.locator("#archive-file").setInputFiles({name:"archive.zip",mimeType:"application/zip",buffer});
+  await choose(Buffer.from("different file"));
+  await page.getByText(/Do not install/).waitFor();
+  await choose(zip);
+  await page.getByText(/SHA-256 matches/).waitFor();
+  await page.locator("#interface-language").selectOption("zh");
+  await page.getByText(/SHA-256 与 GitHub/).waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
+  await page.locator("#interface-language").selectOption("en");
+  for (const invalid of [{offline:true}, {status:503}, {json:{...latest,prerelease:true}}, {json:{...latest,tag_name:"v2.0.0-rc1"}}]) {
+    response = invalid;
+    await check.click();
+    await status.filter({hasText:"Try again later"}).waitFor();
+    assert.equal(await link.isVisible(),true);
+  }
+  response = {json:{...latest,assets:[]}};
+  await check.click();
+  await page.locator("#digest-unavailable").waitFor();
+  assert.equal(await page.locator("#verify-zip").isVisible(),false);
+  await auto.uncheck();
+  await page.evaluate(()=>localStorage.setItem("connectorVersion","0.9.0"));
+  await page.reload();
+  await page.locator("#connector-version").filter({hasText:"Incompatible connector"}).waitFor();
+  assert.equal(await page.locator("#choose-storage").isDisabled(),true);
+  assert.equal(await auto.isChecked(),false);
+  await page.evaluate(async()=>{
+    await chrome.storage.local.set({releaseCheck:null});
+    await (await import("/updates.js")).checkUpdates();
+  });
+  assert.equal(requests,8);
+  console.log("Chrome: update opt-in, caching, release checks and local ZIP verification passed.");
+}
+
 const snapshot = { url: address, title: "Pagefolio reading example", truncated: false, blocks: [
   { kind: "text", text: "This is a useful source for learning." },
   { kind: "heading", level: 2, id: "details", text: "Details" },
@@ -13,8 +119,9 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
 ] };
 
 (async () => {
+  await checkExtensionFiles();
   const browser = await chromium.launch({
-    executablePath: process.env.CHROME_BINARY || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ...(process.env.CHROME_BINARY ? {executablePath:process.env.CHROME_BINARY} : {channel:"chrome"}),
     headless: true, chromiumSandbox: true, args: ["--disable-extensions"],
   });
   try {
@@ -28,7 +135,7 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
       assert.match(name, /^(?:[a-z0-9-]+\.(?:html|js|css)|icons\/[0-9]+\.png)$/);
       return route.fulfill({ path:path.join(root,name), contentType: name.endsWith(".js") ? "application/javascript" : undefined });
     });
-    await context.addInitScript(({snapshot,chatId,address}) => {
+    await context.addInitScript(({snapshot,chatId,address,version}) => {
       const handlers = () => ({ addListener() {} });
       const storageListeners=[];
       window.pagefolioTestStorage=(changes)=>storageListeners.forEach(fn=>fn(changes,"local"));
@@ -41,7 +148,8 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
       function response(action, args) {
         if(args.provider && args.provider !== "codex") throw new Error("Legacy provider must not be requested");
         const scope=localStorage.getItem("scope")||"account-A";
-        if(action==="getCapabilities") return {version:"1.1.0",scope:scope==="unknown"?null:scope,readSession:true,summaryAvailable:scope!=="ineligible"&&localStorage.getItem("summaryEligible")!=="false",pdf:true,ocr:true};
+        if(localStorage.getItem("missingHost")) throw new Error("Native messaging host unavailable");
+        if(action==="getCapabilities") return {version:localStorage.getItem("connectorVersion") || version,scope:scope==="unknown"?null:scope,readSession:true,summaryAvailable:scope!=="ineligible"&&localStorage.getItem("summaryEligible")!=="false",pdf:true,ocr:true};
         if(action==="listChats") return {threads:[{id:chatId,name:"Example chat",cwd:"/work/example"}],nextCursor:null};
         if(action==="listSummaryModels") return {models:[{id:"demo",name:"Demo model"}],nextCursor:null};
         if(action==="listNativeSources") return {sources:[],nextCursor:null};
@@ -61,9 +169,9 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
       }
       Object.assign(window.chrome,{
         windows:{getCurrent:async()=>({id:1})},
-        tabs:{query:async()=>[{id:8,url:address,status:"complete"}],onActivated:handlers(),onReplaced:handlers(),onUpdated:handlers()},
+        tabs:{create:async({url})=>location.assign(url),query:async()=>[{id:8,url:address,status:"complete"}],onActivated:handlers(),onReplaced:handlers(),onUpdated:handlers()},
         scripting:{executeScript:async({func})=>[{documentId:"sample",result:func.name==="capturePage"?snapshot:null}]},
-        runtime:{id:"fixture",onMessage:handlers(),sendNativeMessage:async(_,args)=>({ok:true,data:response(args.action,args)}),
+        runtime:{id:"fixture",getManifest:()=>({version}),getURL:name=>new URL(name,location.href).href,onMessage:handlers(),sendNativeMessage:async(_,args)=>({ok:true,data:response(args.action,args)}),
           connectNative:()=>{
             const listeners=[],disconnect=[];
             return {onMessage:{addListener:fn=>listeners.push(fn)},onDisconnect:{addListener:fn=>disconnect.push(fn)},
@@ -73,10 +181,12 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
         },
         storage:{local:{get:async()=>({...prefs,...JSON.parse(localStorage.getItem("prefs")||"{}")}),set:async(value)=>{
           localStorage.setItem("prefs",JSON.stringify({...JSON.parse(localStorage.getItem("prefs")||"{}"),...value}));
+          window.pagefolioTestStorage(Object.fromEntries(Object.entries(value).map(([key,newValue])=>[key,{newValue}])));
         }},onChanged:{addListener:fn=>storageListeners.push(fn)}},
       });
-    },{snapshot,chatId,address});
+    },{snapshot,chatId,address,version});
     const page = await context.newPage();
+    page.setDefaultTimeout(6000);
     const errors=[];
     page.on("pageerror",error=>errors.push(String(error)));
     await page.goto("https://pagefolio.test/panel.html");
@@ -159,6 +269,13 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     await page.locator("#connection").filter({hasText:"Unavailable"}).waitFor();
     assert.equal(await page.getByText("Account B source",{exact:true}).count(),0);
     assert.equal(await page.getByText("A cached summary.",{exact:true}).count(),0);
+    await page.evaluate(()=>localStorage.setItem("missingHost","true"));
+    await page.reload();
+    await page.locator("#connection").filter({hasText:"Unavailable"}).waitFor();
+    await page.getByText("This is a useful source for learning.",{exact:true}).waitFor();
+    assert.equal(await page.locator("#copy-summary").isEnabled(),true);
+    assert.equal(await page.locator("#save").isDisabled(),true);
+    await page.evaluate(()=>localStorage.removeItem("missingHost"));
     const cacheSafety=await page.evaluate(async()=>{
       const {cacheGeneration,cachePut,cacheGet,clearCache}=await import("/cache.js");
       const generation=await cacheGeneration();
@@ -188,6 +305,8 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     assert.equal(await page.locator("#model-capability-warning").isVisible(),true);
     assert.deepEqual(errors,[]);
     await page.screenshot({path:process.env.SCREENSHOT || "/tmp/pagefolio-settings.png"});
+    await testUpdates(context,page);
+    assert.deepEqual(errors,[]);
     console.log("Chrome: persisted summaries and source indexes, account isolation, local documents, closed disclosure and settings passed.");
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

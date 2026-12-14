@@ -1,3 +1,4 @@
+import { availableUpdate, checkUpdates, supportsConnector } from "./updates.js";
 import { captureLoadedCaptions, documentText } from "./documents.js";
 import { cacheGet, cachePut, cacheGeneration, summaryKey } from "./cache.js";
 import { connectReader, transferFile } from "./native.js";
@@ -396,7 +397,7 @@ async function verifyConnectionOnce(generation) {
   try {
     const next = await host("getCapabilities", { scope: null });
     if (generation !== connectionGeneration) return false;
-    if (!connected || !next.scope || next.version !== "1.1.0" || next.scope !== connectorScope) {
+    if (!connected || !next.scope || !supportsConnector(next.version) || next.scope !== connectorScope) {
       await loadChats();
       return false;
     }
@@ -504,7 +505,7 @@ async function readPages(action, args, property) {
 
 // Use the full directory as the project key so unrelated same-name folders stay separate.
 const projectKey = thread => thread.cwd || "no-directory";
-const folderName = path => path.split("/").filter(Boolean).at(-1) || path;
+const folderName = path => path.split(/[\\/]/).filter(Boolean).at(-1) || path;
 
 function updateChats(selected = chat.value) {
   const group = projects.get(project.value) ?? [];
@@ -549,7 +550,7 @@ async function loadChats() {
   try {
     const capabilities = await host("getCapabilities", { scope: null });
     if (generation !== connectionGeneration) return;
-    if (capabilities.version !== "1.1.0") throw uiError(msg("connectorUpgrade"));
+    if (!supportsConnector(capabilities.version)) throw uiError(msg("connectorUpgrade"));
     if (!capabilities.scope) throw uiError(msg("connectionUnavailable"));
     if (connectorScope !== capabilities.scope) {
       ++sourceVersion;
@@ -1498,8 +1499,17 @@ function showSources(active) {
   if (active) loadSources();
 }
 
+let pendingUpdate;
+function showUpdate() {
+  const button = element("settings");
+  button.classList.toggle("has-update", Boolean(pendingUpdate));
+  button.title = pendingUpdate ? t("openUpdate", pendingUpdate) : t("settings");
+  button.setAttribute("aria-label", button.title);
+}
+
 function applyLanguage() {
   localizeDocument(language);
+  showUpdate();
   for (const [id, message] of statuses) element(id).textContent = translate(message, language);
   if (!element("source-header").hidden) {
     element("source-heading").textContent = chat.selectedOptions[0]?.textContent ?? "";
@@ -1509,7 +1519,10 @@ function applyLanguage() {
 }
 
 element("settings").addEventListener("click", () => {
-  chrome.runtime.openOptionsPage().catch(() => status("chat-status", msg("settingsOpenError"), "error"));
+  const opening = pendingUpdate
+    ? chrome.tabs.create({ url: chrome.runtime.getURL("settings.html#updates") })
+    : chrome.runtime.openOptionsPage();
+  opening.catch(() => status("chat-status", msg("settingsOpenError"), "error"));
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.interfaceLanguage) {
@@ -1517,6 +1530,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
     applyLanguage();
   }
   if (area !== "local") return;
+  if (changes.releaseCheck) {
+    pendingUpdate = availableUpdate(changes.releaseCheck.newValue);
+    showUpdate();
+  }
   if (changes.theme) document.documentElement.dataset.theme = changes.theme.newValue || "system";
   if (changes.persistCache || changes.cacheReset) {
     ++cacheEpoch;
@@ -1711,6 +1728,8 @@ element("summary-language").value = ["zh", "en", "original"].includes(preference
 element("summary-instruction").value = preferences.summaryInstruction || "";
 element("summary-instruction").hidden = element("summary-mode").value !== "custom";
 document.documentElement.dataset.theme = preferences.theme || "system";
+pendingUpdate = availableUpdate(preferences.releaseCheck);
 applyLanguage();
+if (preferences.autoCheckUpdates === true) checkUpdates().catch(() => {});
 capture();
 loadChats();

@@ -1,3 +1,13 @@
+# Pagefolio 1.2.0
+
+- 新增 Windows 和 Linux 版 Codex 连接器（测试版），支持指定本地 Codex 路径。PDF 与 OCR 保留为 macOS 功能。
+- GitHub Actions 在三个桌面平台运行 Chrome 和连接器测试，并验证解压后的 CI 包。
+- 设置页支持手动检查 GitHub 正式版，也可以开启每天最多一次的自动检查，默认关闭。
+- 发现新版本时，在侧栏设置按钮上显示圆点。点击可查看发布说明和手动升级步骤。
+- 支持在本机比对发布 ZIP 的 SHA-256，文件不会上传。安装仍由用户完成。
+- 兼容 v1.1.0 连接器，保留账号、工作区和 Chat 范围检查。
+- 新增 Chrome 回归测试，覆盖缓存、断网、正式版筛选、ZIP 校验和连接器兼容性。
+
 # Pagefolio 1.1.0
 
 - 专注 Codex：移除 Claude Desktop / MCPB 集成与独立资料区，简化连接设置。

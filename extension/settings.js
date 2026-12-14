@@ -1,14 +1,15 @@
+import { availableUpdate, checkUpdates, installedVersion, matchesRelease, supportsConnector } from "./updates.js";
 import { clearCache } from "./cache.js";
 import { localizeDocument, msg, normalizeLanguage, translate } from "./i18n.js";
 
 const status = document.getElementById("settings-status");
-const t = key => translate(msg(key), language);
+const t = (key, vars) => translate(msg(key, vars), language);
 const fields = [...document.querySelectorAll("[data-preference]")];
 let language = "zh";
 let preferences = {};
 let generation = 0;
 const defaults = {
-  interfaceLanguage: "zh", theme: "system", summaryMode: "deep",
+  autoCheckUpdates: false, interfaceLanguage: "zh", theme: "system", summaryMode: "deep",
   summaryLanguage: "zh", summaryInstruction: "", persistCache: true, lastSummaryModel: "",
 };
 
@@ -16,6 +17,7 @@ function update() {
   language = normalizeLanguage(preferences.interfaceLanguage);
   document.documentElement.dataset.theme = preferences.theme;
   localizeDocument(language);
+  renderUpdates();
   for (const field of fields) {
     const value = preferences[field.dataset.preference];
     if (field.type === "checkbox") field.checked = value !== false;
@@ -51,7 +53,10 @@ async function refreshConnection() {
     if (current !== generation) return;
     version.textContent = info.version || t("connectorUpgrade");
     document.getElementById("storage-path").textContent = info.libraryPath || "";
-    if (info.version !== "1.1.0") return feedback("connectorUpgrade", true);
+    if (!supportsConnector(info.version)) {
+      version.textContent = [info.version, t("connectorUpgrade")].filter(Boolean).join(" · ");
+      return;
+    }
     storage.disabled = false;
     models.replaceChildren(new Option(t("chooseModel"), ""));
     if (info.summaryAvailable !== true) {
@@ -78,6 +83,82 @@ async function refreshConnection() {
   }
 }
 
+const checkButton = document.getElementById("check-updates");
+const verifyButton = document.getElementById("verify-zip");
+const archive = document.getElementById("archive-file");
+let verification = "verifyHint";
+let verificationId = 0;
+let checking = false;
+let release;
+
+function renderUpdates() {
+  const result = preferences.releaseCheck;
+  const next = availableUpdate(result);
+  if (release?.digest !== next?.digest || release?.version !== next?.version) {
+    ++verificationId;
+    verification = "verifyHint";
+  }
+  release = next;
+  const summary = document.getElementById("update-status");
+  let label = "currentVersion";
+  if (checking) label = "checking";
+  else if (result?.failed) label = "updateFailed";
+  else if (release) label = "updateAvailable";
+  else if (result) label = result.version ? "noUpdate" : "noRelease";
+  summary.textContent = t(label, { version: installedVersion, latest: release?.version });
+  summary.dataset.state = result?.failed ? "error" : release ? "available" : "";
+  document.getElementById("last-check").textContent = result?.checkedAt
+    ? t("lastCheck", { time: new Date(result.checkedAt).toLocaleString(language, { dateStyle: "medium", timeStyle: "short" }) })
+    : t("notChecked");
+  checkButton.disabled = checking;
+  document.getElementById("release").hidden = !release;
+  if (!release) return;
+  const link = document.getElementById("release-link");
+  link.href = release.url;
+  link.textContent = t("releaseLink", release);
+  document.getElementById("verify-archive").hidden = !release.digest;
+  document.getElementById("digest-unavailable").hidden = Boolean(release.digest);
+  verifyButton.disabled = checking || verification === "verifying";
+  const notice = document.getElementById("verification");
+  notice.textContent = t(verification, release);
+  notice.dataset.error = String(["wrongZip", "verifyFailed"].includes(verification));
+}
+
+async function refreshUpdates(manual = false) {
+  if (checking) return;
+  checking = true;
+  renderUpdates();
+  try {
+    preferences.releaseCheck = await checkUpdates(manual);
+  } catch {
+    preferences.releaseCheck = { ...preferences.releaseCheck, failed: true };
+  } finally {
+    checking = false;
+    renderUpdates();
+  }
+}
+
+document.querySelector(".version").textContent = "v" + installedVersion;
+checkButton.addEventListener("click", () => refreshUpdates(true));
+verifyButton.addEventListener("click", () => archive.click());
+archive.addEventListener("change", async () => {
+  const file = archive.files[0];
+  archive.value = "";
+  if (!file || !release?.digest) return;
+  const id = ++verificationId;
+  verification = "verifying";
+  renderUpdates();
+  let outcome;
+  try {
+    outcome = await matchesRelease(file, release.digest) ? "verifiedZip" : "wrongZip";
+  } catch {
+    outcome = "verifyFailed";
+  }
+  if (id !== verificationId) return;
+  verification = outcome;
+  renderUpdates();
+});
+
 async function resetCache() {
   await clearCache();
   await chrome.storage.local.set({ cacheReset: Date.now() });
@@ -88,6 +169,7 @@ try {
   preferences = { ...defaults, ...stored, summaryLanguage: stored.summaryLanguage ?? stored.interfaceLanguage ?? "zh" };
   update();
   refreshConnection();
+  if (preferences.autoCheckUpdates === true) refreshUpdates();
 } catch {
   preferences = { ...defaults };
   update();
@@ -102,6 +184,7 @@ for (const field of fields) {
       await chrome.storage.local.set({ [key]: value });
       if (key === "persistCache" && !value) await resetCache();
       preferences[key] = value;
+      if (key === "autoCheckUpdates" && value) refreshUpdates();
       update();
       feedback("settingsSaved");
     } catch {
@@ -128,6 +211,11 @@ document.getElementById("choose-storage").addEventListener("click", async () => 
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
+  if (changes.releaseCheck) {
+    preferences.releaseCheck = changes.releaseCheck.newValue;
+    renderUpdates();
+  }
+  if (!Object.keys(defaults).some(key => changes[key])) return;
   for (const key of Object.keys(defaults)) {
     if (changes[key]) preferences[key] = changes[key].newValue ?? defaults[key];
   }

@@ -12,7 +12,7 @@
     <header class="settings-header">
       <img src="icons/48.png" width="40" height="40" alt="">
       <div><p>Pagefolio</p><h1 data-text="settings">设置</h1></div>
-      <span class="version">1.1.0</span>
+      <a href="#updates" class="version"></a>
     </header>
     <div class="settings-layout">
       <nav aria-label="Settings">
@@ -20,6 +20,7 @@
         <a href="#appearance" data-text="appearance">外观</a>
         <a href="#ai" data-text="aiSettings">AI</a>
         <a href="#connections" data-text="integration">连接</a>
+        <a href="#updates" data-text="updates">更新</a>
         <a href="#data" data-text="dataSettings">数据</a>
       </nav>
       <div class="settings-content">
@@ -44,6 +45,33 @@
           <h2 data-text="integration">连接</h2>
           <div class="setting-row"><span data-text="provider">连接器</span><span class="connection-detail">Codex</span></div>
           <div class="setting-row"><span data-text="connectorVersion">连接器版本</span><span class="connection-detail" id="connector-version" role="status">…</span></div>
+        </section>
+        <section id="updates">
+          <h2 data-text="updates">更新</h2>
+          <div class="setting-row">
+            <div class="update-summary" role="status">
+              <strong id="update-status"></strong>
+              <p id="last-check"></p>
+            </div>
+            <button type="button" id="check-updates" data-text="checkUpdates">检查更新</button>
+          </div>
+          <div class="setting-row stack" id="release" hidden>
+            <a id="release-link" target="_blank" rel="noopener noreferrer"></a>
+            <p data-text="upgradeSteps"></p>
+            <div id="verify-archive" hidden>
+              <input type="file" id="archive-file" accept=".zip" hidden>
+              <button type="button" id="verify-zip" data-text="verifyZip">校验本地 ZIP</button>
+              <p id="verification" role="status"></p>
+            </div>
+            <p id="digest-unavailable" data-text="digestUnavailable" hidden></p>
+          </div>
+          <div class="setting-row">
+            <div class="update-summary">
+              <label for="auto-check" data-text="autoCheck">自动检查更新</label>
+              <p id="check-hint" data-text="checkHint"></p>
+            </div>
+            <input type="checkbox" id="auto-check" data-preference="autoCheckUpdates" aria-describedby="check-hint">
+          </div>
         </section>
         <section id="data">
           <h2 data-text="dataSettings">数据</h2>

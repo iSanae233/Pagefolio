@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -19,32 +20,84 @@ def install(destination, content, mode):
         temp = Path(file.name)
         try:
             file.write(content)
-            os.fchmod(file.fileno(), mode)
+            if os.name != "nt":
+                os.fchmod(file.fileno(), mode)
             file.close()
             temp.replace(destination)
         finally:
             temp.unlink(missing_ok=True)
 
 
+def locations():
+    if sys.platform == "win32":
+        root = Path(os.environ["LOCALAPPDATA"]) / "Pagefolio"
+        return root, root
+    if sys.platform == "linux":
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        return config / "pagefolio", config / "google-chrome" / "NativeMessagingHosts"
+    if sys.platform == "darwin":
+        support = Path.home() / "Library" / "Application Support"
+        return support / "Pagefolio", support / "Google" / "Chrome" / "NativeMessagingHosts"
+    raise SystemExit("Supported platforms: Windows, Linux and macOS")
+
+
+def find_codex(explicit):
+    if explicit:
+        path = Path(explicit).expanduser().resolve()
+    elif sys.platform == "darwin":
+        path = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+    else:
+        found = shutil.which("codex.exe" if os.name == "nt" else "codex")
+        if not found:
+            raise SystemExit("Codex not found. Pass --codex with the full path to the native Codex executable.")
+        path = Path(found).resolve()
+    if not path.is_file() or not os.access(path, os.X_OK) or (os.name == "nt" and path.suffix.lower() != ".exe"):
+        raise SystemExit("Expected an executable Codex path (codex.exe on Windows).")
+    return path
+
+
+def windows_launcher(root):
+    # Chrome passes the origin and parent window as arguments. The host needs neither.
+    python = sys.executable.replace("%", "%%")
+    script = ('@echo off\r\nsetlocal DisableDelayedExpansion\r\nchcp 65001 >nul\r\n'
+              f'"{python}" -I "%~dp0host.py"\r\n')
+    launcher = root / "pagefolio.cmd"
+    install(launcher, script.encode("utf-8"), 0o700)
+    return launcher
+
+
+def register_windows(destination):
+    import winreg
+    key = r"Software\Google\Chrome\NativeMessagingHosts" + "\\" + HOST
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as handle:
+        winreg.SetValueEx(handle, "", 0, winreg.REG_SZ, str(destination))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("extension_id", help="ID shown on chrome://extensions")
+    parser.add_argument("--codex", help="Path to the local Codex executable")
     args = parser.parse_args()
     if sys.version_info < (3, 9):
-        parser.error("Pagefolio requires /usr/bin/python3 version 3.9 or newer.")
+        parser.error("Pagefolio requires Python 3.9 or newer.")
     if not re.fullmatch(r"[a-p]{32}", args.extension_id):
         parser.error("Expected a Chrome extension ID with 32 letters from a to p.")
 
-    support = Path.home() / "Library" / "Application Support"
+    root, manifest_dir = locations()
+    if not root.is_absolute():
+        parser.error("Expected an absolute application data directory.")
+    codex = find_codex(args.codex)
     source = Path(__file__).resolve().with_name("host.py")
-    host = support / "Pagefolio" / "host.py"
-    # Keep the executable outside the macOS-protected Documents folder.
+    host = root / "host.py"
+    install(root / "codex.json", json.dumps(str(codex)).encode(), 0o600)
     install(host, source.read_bytes(), 0o700)
+    if os.name == "nt":
+        host = windows_launcher(root)
 
     # Build the local parser using macOS frameworks. Install the host even when
     # the optional command line developer tools are missing.
     parser_source = source.with_name("extract.swift")
-    if parser_source.is_file():
+    if sys.platform == "darwin" and parser_source.is_file():
         try:
             with tempfile.TemporaryDirectory(prefix="pagefolio-native-") as folder:
                 target = Path(folder) / "extractor"
@@ -54,7 +107,6 @@ def main():
         except (OSError, subprocess.SubprocessError):
             print("PDF/OCR parser unavailable; install macOS Command Line Tools and rerun registration.", file=sys.stderr)
 
-    target = support / "Google" / "Chrome" / "NativeMessagingHosts"
     manifest = {
         "name": HOST,
         "description": "Pagefolio local connector",
@@ -62,8 +114,10 @@ def main():
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{args.extension_id}/"],
     }
-    destination = target / f"{HOST}.json"
+    destination = manifest_dir / f"{HOST}.json"
     install(destination, (json.dumps(manifest, indent=2) + "\n").encode(), 0o600)
+    if os.name == "nt":
+        register_windows(destination)
     print(destination)
 
 

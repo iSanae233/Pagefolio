@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Pagefolio's Chrome Native Messaging host for macOS."""
+"""Pagefolio's Chrome Native Messaging host."""
 
 import base64
 import hashlib
@@ -7,7 +7,8 @@ import html
 import json
 import os
 import re
-import selectors
+import queue
+import threading
 import shutil
 import stat
 import struct
@@ -21,11 +22,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 LIBRARY = Path.home() / "Documents" / "Pagefolio Sources"
 EXPORTS = Path.home() / "Documents" / "Pagefolio Exports"
-CONFIG = Path.home() / "Library" / "Application Support" / "Pagefolio" / "storage.json"
+CONFIG = Path(__file__).resolve().with_name("storage.json")
 EXPORT_NAME = re.compile(r"pagefolio-[0-9a-f]{8}-[0-9]{8}-[A-Za-z0-9_-]+\.zip")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 MAX_FRAME = 1_000_000
@@ -113,9 +114,52 @@ def web_url(value):
 
 
 @contextmanager
+def server_messages(stream):
+    # Windows selectors cannot wait on anonymous pipes. A bounded reader also
+    # handles partial lines without extending the caller's deadline.
+    messages = queue.Queue(maxsize=1)
+    stopped = threading.Event()
+
+    def read():
+        while not stopped.is_set():
+            try:
+                line = stream.readline(4_000_001)
+            except (ValueError, OSError):
+                line = b""
+            while not stopped.is_set():
+                try:
+                    messages.put(line, timeout=0.1)
+                    break
+                except queue.Full:
+                    continue
+            if not line or len(line) > 4_000_000:
+                return
+
+    def next_message(deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RequestError("读取本地 Codex 超时，请重试。")
+        try:
+            line = messages.get(timeout=remaining)
+        except queue.Empty as exc:
+            raise RequestError("读取本地 Codex 超时，请重试。") from exc
+        if not line or not line.endswith(b"\n") or len(line) > 4_000_000:
+            raise RequestError("本地 Codex 响应不完整或过长。")
+        return json.loads(line)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    try:
+        yield next_message
+    finally:
+        stopped.set()
+        reader.join(timeout=1)
+
+
+@contextmanager
 def app_server(summary=False, cwd=None, disabled_servers=()):
     if not CODEX.is_file():
-        raise RequestError("找不到 ChatGPT 桌面应用内的 Codex。请确认应用位于 /Applications。")
+        raise RequestError("找不到本地 Codex，请重新注册连接器。")
 
     command = [str(CODEX), "app-server", "--listen", "stdio://"]
     if summary:
@@ -128,31 +172,13 @@ def app_server(summary=False, cwd=None, disabled_servers=()):
         for server in disabled_servers:
             command.extend(["-c", "mcp_servers." + server + ".enabled=false"])
     with subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as process:
-        with selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ)
-            buffer = b""
+                          stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as process:
+        with server_messages(process.stdout) as next_message:
             events = []
 
             def send(message):
                 process.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
                 process.stdin.flush()
-
-            def next_message(deadline):
-                nonlocal buffer
-                while time.monotonic() < deadline:
-                    if b"\n" in buffer:
-                        line, buffer = buffer.split(b"\n", 1)
-                        return json.loads(line)
-                    if not selector.select(max(0, deadline - time.monotonic())):
-                        break
-                    chunk = os.read(process.stdout.fileno(), 65536)
-                    if not chunk:
-                        raise RequestError("本地 Codex 未能启动。请打开桌面应用并确认已登录。")
-                    buffer += chunk
-                    if len(buffer) > 4_000_000:
-                        break
-                raise RequestError("读取本地 Codex 超时，请重试。")
 
             def receive(request_id):
                 deadline = time.monotonic() + 20
@@ -335,9 +361,16 @@ def directory(thread):
 def open_archive(file, binary=False):
     if file.parent.is_symlink():
         raise RequestError("资料目录无效。")
-    fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if os.name == "nt":
+        before = file.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise RequestError("资料文件无效。")
+        fd = os.open(file, os.O_RDONLY | os.O_BINARY)
+    else:
+        fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or (os.name == "nt" and not os.path.samestat(before, opened)):
             raise RequestError("资料文件无效。")
         return os.fdopen(fd, "rb") if binary else os.fdopen(fd, "r", encoding="utf-8")
     except BaseException:
@@ -721,7 +754,7 @@ def write_snapshot(folder, destination, entry, text, replace=False):
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     if folder.is_symlink():
         raise RequestError("资料目录无效。")
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as file:
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=folder, delete=False) as file:
         path = Path(file.name)
         try:
             file.write(json.dumps(entry, ensure_ascii=False) + "\n\n" + text)
@@ -736,7 +769,7 @@ def write_snapshot(folder, destination, entry, text, replace=False):
                     preserved = {key: existing[key] for key in ("favorite", "note") if key in existing and key not in entry}
                     if preserved:
                         entry.update(preserved)
-                        with path.open("w", encoding="utf-8") as updated:
+                        with path.open("w", encoding="utf-8", newline="\n") as updated:
                             updated.write(json.dumps(entry, ensure_ascii=False) + "\n\n" + text)
                             updated.flush()
                             os.fsync(updated.fileno())
@@ -1005,13 +1038,26 @@ def export_chat(request):
     return {"name": final.name, "path": str(final), "snapshots": count, "links": len(remaining), "skipped": skipped}
 
 
+def desktop_open(target, option=None):
+    if sys.platform == "darwin":
+        command = ["/usr/bin/open"] + ([option] if option else []) + [str(target)]
+    else:
+        if option == "-R":
+            target = target.parent
+        if os.name == "nt":
+            os.startfile(str(target))
+            return
+        command = ["/usr/bin/xdg-open", str(target)]
+    subprocess.run(command, check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+
+
 def reveal_export(name):
     if not isinstance(name, str) or not EXPORT_NAME.fullmatch(name) or EXPORTS.is_symlink():
         raise RequestError("导出文件无效。")
     file = EXPORTS / name
     if file.is_symlink() or not file.is_file():
         raise RequestError("找不到导出文件。")
-    subprocess.run(["/usr/bin/open", "-R", str(file)], check=True, capture_output=True, timeout=6)
+    desktop_open(file, "-R")
 
 
 def extractor_path():
@@ -1036,10 +1082,20 @@ def load_storage():
 
 def choose_storage():
     global LIBRARY, EXPORTS
-    response = subprocess.run(["/usr/bin/osascript", "-e",
-                               'POSIX path of (choose folder with prompt "Choose Pagefolio storage folder")'],
-                              check=True, timeout=120, capture_output=True, text=True)
-    parent = Path(response.stdout.strip())
+    if sys.platform == "darwin":
+        response = subprocess.run(["/usr/bin/osascript", "-e",
+                                   'POSIX path of (choose folder with prompt "Choose Pagefolio storage folder")'],
+                                  check=True, timeout=120, capture_output=True, text=True)
+        parent = Path(response.stdout.strip())
+    else:
+        try:
+            from tkinter import filedialog, TclError
+        except ImportError as exc:
+            raise RequestError("选择资料目录需要 Python Tk。") from exc
+        try:
+            parent = Path(filedialog.askdirectory(mustexist=True) or "")
+        except TclError as exc:
+            raise RequestError("无法打开目录选择器。") from exc
     if not parent.is_absolute() or not parent.is_dir() or parent.is_symlink():
         raise RequestError("资料目录无效。")
     safe_directory(parent / "Pagefolio Sources")
@@ -1229,7 +1285,7 @@ def open_document(request):
         raise RequestError("资料格式无效。")
     file = folder / ("original" + extension)
     with open_archive(file, binary=True):
-        subprocess.run(["/usr/bin/open", str(file)], check=True, capture_output=True, timeout=10)
+        desktop_open(file)
     return None
 
 
@@ -1761,7 +1817,7 @@ def dispatch(request):
     if action == "openSnapshot":
         file = snapshot_file(request.get("threadId"), request.get("snapshotId"))
         with open_archive(file):
-            subprocess.run(["/usr/bin/open", "-t", str(file)], check=True, capture_output=True, timeout=6)
+            desktop_open(file, "-t")
         return None
     if action == "retryAttachment":
         return retry_attachment(request.get("threadId"), request.get("snapshotId"))
@@ -1771,7 +1827,7 @@ def dispatch(request):
         return reveal_export(request.get("name"))
     if action == "openChat":
         link = "codex://threads/" + thread_id(request.get("threadId"))
-        subprocess.run(["/usr/bin/open", link], check=True, capture_output=True, timeout=6)
+        desktop_open(link)
         return None
     raise RequestError("本地连接器不支持此操作。")
 
@@ -1820,7 +1876,12 @@ def export_stream(stream, request, opening_bytes):
 
 
 def main():
+    global CODEX
     os.umask(0o077)
+    if os.name == "nt":
+        import msvcrt
+        for stream in (sys.stdin, sys.stdout):
+            msvcrt.setmode(stream.fileno(), os.O_BINARY)
     load_storage()
     source = sys.stdin.buffer
     sink = sys.stdout.buffer
@@ -1829,6 +1890,11 @@ def main():
         if request is None:
             return
         validate_connector(request)
+        with open_archive(CONFIG.with_name("codex.json")) as stream:
+            executable = Path(json.load(stream))
+        if not executable.is_absolute() or (os.name == "nt" and executable.suffix.lower() != ".exe"):
+            raise RequestError("请重新注册 Codex 连接器。")
+        CODEX = executable
         action = request.get("action")
         if action == "readSessionBegin":
             read_session(source, sink, request)
