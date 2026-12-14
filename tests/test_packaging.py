@@ -3,7 +3,7 @@ import json
 import tempfile
 import unittest
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 SPEC = importlib.util.spec_from_file_location("pagefolio_packaging",
                                              Path(__file__).resolve().parents[1] / "scripts/package.py")
@@ -46,6 +46,15 @@ class PackagingTests(unittest.TestCase):
                 self.assertFalse(any(name.endswith(".mcpb") for name in archive.namelist()))
             packaging.checksums(root, [full])
             self.assertEqual(len((root / "SHA256SUMS.txt").read_text().splitlines()), 1)
+
+    def test_windows_archive_paths(self):
+        files = {PureWindowsPath(path): data for path, data in self.frozen.items()}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            name = packaging.build_archive(root, files, "1.2.3")
+            with zipfile.ZipFile(root / name) as archive:
+                self.assertEqual(archive.read("native/host.py"), files[PureWindowsPath("native/host.py")])
+                self.assertFalse(any("\\" in item for item in archive.namelist()))
 
     def test_native_version_consistency(self):
         self.frozen[Path("native/host.py")] = b'VERSION = "1.2.4"'

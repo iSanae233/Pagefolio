@@ -67,7 +67,7 @@ def package_version(frozen):
 def build_archive(stage, frozen, version, suffix=""):
     zip_name = f"Pagefolio-v{version}{suffix}.zip"
     documentation = {"README.md", "README.zh-CN.md", "CHANGELOG.md", "LICENSE", "LICENSE.md"}
-    full = {str(path): content for path, content in frozen.items()
+    full = {path.as_posix(): content for path, content in frozen.items()
             if path.parts[0] in ("extension", "native") or str(path) in documentation}
     zip_bytes(stage / zip_name, full)
     return zip_name
