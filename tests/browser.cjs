@@ -11,7 +11,7 @@ async function checkExtensionFiles() {
   assert.equal(version, require("../package.json").version);
   const files = [
     manifest.background.service_worker, manifest.side_panel.default_path, manifest.options_ui.page,
-    ...Object.values(manifest.icons), ...Object.values(manifest.action.default_icon),
+    "icons.js", "theme.css", ...Object.values(manifest.icons), ...Object.values(manifest.action.default_icon),
   ];
   for (const file of new Set(files)) {
     const info = await fs.stat(path.join(root, file));
@@ -114,10 +114,65 @@ async function testUpdates(context, page) {
   console.log("Chrome: update opt-in, caching, release checks and local ZIP verification passed.");
 }
 
-const snapshot = { url: address, title: "Pagefolio reading example", truncated: false, blocks: [
+async function checkLayout(page) {
+  const shot = async name => {
+    if(process.env.UI_SHOTS) await page.screenshot({animations:"disabled",path:path.join(process.env.UI_SHOTS,name+".png")});
+    const overflow = await page.evaluate(()=> {
+      const nodes = document.querySelectorAll("main, button, select, input, summary");
+      return [...nodes].flatMap(node=>{
+        const {left,right,width}=node.getBoundingClientRect();
+        return width && (left < 0 || right > innerWidth || (node.tagName==="MAIN" && node.scrollWidth>innerWidth))
+          ? [{node:node.id || node.className,left,right,width,scrollWidth:node.scrollWidth}] : [];
+      });
+    });
+    assert.deepEqual(overflow,[],name+" has controls outside the viewport: "+JSON.stringify(overflow));
+  };
+  await page.setViewportSize({width:340,height:720});
+  for (const lang of ["zh","en"]) {
+    for (const theme of ["dark","light"]) {
+      await page.evaluate(({lang,theme})=>window.pagefolioTestStorage({
+        interfaceLanguage:{newValue:lang},theme:{newValue:theme},
+      }),{lang,theme});
+      const rows=page.locator("#source-list > li");
+      assert.equal(await rows.count(),5);
+      const first=await rows.first().boundingBox();
+      const fourth=await rows.nth(3).boundingBox();
+      assert.ok(first.y<=220 && fourth.y+fourth.height<=720,JSON.stringify({first,fourth}));
+      await page.mouse.move(0,0);
+      await shot(lang+"-"+theme+"-sources");
+      await page.locator("#change-destination").click();
+      assert.ok(await page.locator("#project").isVisible());
+      assert.ok(await page.locator("#chat").isVisible());
+      await page.locator("#change-destination").click();
+      assert.ok(await page.locator("#project").isHidden());
+      await page.locator("#overview-tab").click();
+      const height=(await page.locator(".toolbar").boundingBox()).height;
+      assert.ok(height<=100,"Toolbar height "+height);
+      console.log(lang,theme,{first:first.y,fourth:fourth.y+fourth.height,height});
+      await shot(lang+"-"+theme+"-overview");
+      await page.locator("#outline-controls summary").click();
+      await shot(lang+"-"+theme+"-directory");
+      await page.locator("#collapse-sections").click();
+      assert.equal(await page.locator("#sections details[open]").count(),0);
+      await page.locator("#outline-controls summary").click();
+      await page.locator("#expand-sections").click();
+      assert.ok(await page.locator("#sections details[open]").count()>0);
+      await page.locator("#sources-tab").click();
+    }
+  }
+  await page.setViewportSize({width:400,height:820});
+}
+
+const snapshot = { url: address, title: "Reactive Contracts | Reactive Network Documentation", truncated: false, blocks: [
   { kind: "text", text: "This is a useful source for learning." },
   { kind: "heading", level: 2, id: "details", text: "Details" },
   { kind: "text", text: "The document describes a useful example." },
+  { kind: "heading", level: 3, text: "Subscribe to an event" },
+  { kind: "text", text: "Choose a network and a contract address. Filter the event stream by topic." },
+  { kind: "heading", level: 2, text: "Cross-chain callbacks" },
+  { kind: "text", text: "A callback delivers the event to the destination contract." },
+  { kind: "heading", level: 2, text: "Review the execution" },
+  { kind: "text", text: "Compare the two transaction receipts before saving your notes." },
 ] };
 
 (async () => {
@@ -127,7 +182,7 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     headless: true, chromiumSandbox: true, args: ["--disable-extensions"],
   });
   try {
-    const context = await browser.newContext({viewport:{width:400,height:820}});
+    const context = await browser.newContext({viewport:{width:340,height:720}});
     await context.route("https://pagefolio.test/**", async route => {
       const url = new URL(route.request().url());
       const name = url.pathname.slice(1);
@@ -154,11 +209,17 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
         if(action==="getCapabilities") return {version:localStorage.getItem("connectorVersion") || version,
           protocolVersion:localStorage.getItem("connectorVersion") ? undefined : 1,
           codexAvailable:!localStorage.getItem("codexMissing"),scope:scope==="unknown"?null:scope,readSession:true,summaryAvailable:scope!=="ineligible"&&localStorage.getItem("summaryEligible")!=="false",pdf:false,pdfText:true,snapshotDiff:!window.legacyTools,obsidianExport:!window.legacyTools,ocr:true};
-        if(action==="listChats") return {threads:[{id:chatId,name:"Example chat",cwd:"/work/example"}],nextCursor:null};
+        if(action==="listChats") return {threads:[{id:chatId,name:"Reactive Builder Camp · Notes",cwd:"/work/example"}],nextCursor:null};
         if(action==="listSummaryModels" && localStorage.getItem("noModels")) throw new Error("No models");
         if(action==="listSummaryModels") return {models:[{id:"demo",name:"Demo model"}],nextCursor:null};
-        if(action==="listNativeSources") return {sources:[],nextCursor:null};
-        if(action==="listProvidedSources"||action==="listImportedLinks") return {sources:[],nextCursor:null};
+        if(action==="listNativeSources") return {sources:[
+          ...["a","b"].map(key=>({url:address,linkedSnapshotId:"web-"+key.repeat(32)+".txt"})),
+          {url:"https://developer.chrome.com/docs/extensions",title:"Chrome Extensions — Build a side panel"},
+          {url:"https://developer.mozilla.org/en-US/docs/Web",title:"MDN Web Docs"},
+          {url:"https://www.w3.org/TR/WCAG22/",title:"Web Content Accessibility Guidelines (WCAG) 2.2"},
+        ],nextCursor:null};
+        if(action==="listProvidedSources") return {sources:[{url:"https://example.org/message",title:"Message only"}],nextCursor:null};
+        if(action==="listImportedLinks") return {sources:[{url:"https://example.org/import",title:"Imported link"}],nextCursor:null};
         if(action==="saveSource") {
           window.saveCalls=(window.saveCalls||0)+1;
           return {attached:true,duplicate:true,snapshotId:"web-"+"a".repeat(32)+".txt"};
@@ -166,6 +227,7 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
         if(action==="listSources") {
           localStorage.setItem("sourceCalls",String(Number(localStorage.getItem("sourceCalls")||0)+1));
           return {sources:[{url:address,title: scope==="account-A"?"Account A source":"Account B source",snapshotId:"web-"+"a".repeat(32)+".txt",savedAt:"2026-01-01T00:00:00Z"},
+            {url:address,title:"Not attached",snapshotId:"web-"+"c".repeat(32)+".txt",savedAt:"2024-01-01T00:00:00Z"},
             {url:address,title:"Earlier",snapshotId:"web-"+"b".repeat(32)+".txt",savedAt:"2025-11-01T00:00:00Z"}],nextCursor:null};
         }
         if(action==="compareSnapshots") return {lines:["-Old text","+Updated text"],truncated:false};
@@ -215,9 +277,15 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     await page.getByText("Connected",{exact:true}).waitFor();
     assert.equal(await page.locator("#chat").inputValue(),chatId);
     assert.equal(await page.locator("#create-workspace").count(),0);
+    await page.waitForFunction(()=>document.querySelector("#summary-model").value==="demo");
+    await page.locator("#lead").waitFor();
+    if (process.env.UI_SHOTS) {
+      await page.screenshot({animations:"disabled",path:path.join(process.env.UI_SHOTS,"en-light-quick.png")});
+    }
     await page.getByRole("button",{name:"AI summary",exact:true}).click();
-    await page.getByRole("button",{name:"Summarize",exact:true}).click();
     await page.getByText("A cached summary.",{exact:true}).waitFor();
+    assert.equal(await page.locator("#summary-tools").isVisible(),false);
+    await page.locator("#toggle-models").click();
     assert.equal(await page.evaluate(()=>localStorage.getItem("summaryCalls")),"1");
     await page.locator("#summary-mode").selectOption("technical");
     await page.getByText("This is a useful source for learning.", {exact:true}).waitFor();
@@ -229,16 +297,33 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     assert.equal(await page.locator("#summary-model").inputValue(),"");
     await page.evaluate(()=>window.pagefolioTestStorage({lastSummaryModel:{oldValue:"",newValue:"demo"}}));
     await page.getByText("A cached summary.",{exact:true}).waitFor();
-    await page.getByRole("button",{name:"Sources",exact:true}).click();
+    await page.locator("#toggle-models").click();
+    await page.locator("#view-summary").click();
+    assert.equal(await page.locator("#quick-ai").isVisible(),false);
+    assert.equal(await page.locator("#summary-status").innerText(),"");
+    await page.locator("#sources-tab").click();
     await page.getByText("Account A source",{exact:true}).waitFor();
+    await checkLayout(page);
+    await page.locator("#filter-toggle").click();
+    await page.locator("#source-search").fill("MDN");
+    assert.deepEqual(await page.locator(".source-title").allTextContents(),["MDN Web Docs"]);
+    await page.locator("#source-search").fill("");
+    await page.locator("#filter-toggle").click();
+    await page.locator("#local-web").click();
+    assert.equal(await page.locator(".snapshot-diff").count(),0);
+    assert.deepEqual(await page.locator(".source-title").allTextContents(),["Not attached","Imported link"]);
+    await page.locator("#linked-web").click();
+    assert.equal(await page.locator(".source-title").count(),5);
+    await page.locator("#more-toggle").click();
     await page.locator("#export-format").selectOption("obsidian");
     await page.locator("#export-chat").click();
     await page.locator("#source-action-status").filter({hasText:"Exported 2 snapshots"}).waitFor();
     assert.equal(await page.evaluate(()=>window.exportFormat),"obsidian");
+    await page.locator(".row-tools > summary").first().click();
     await page.locator(".snapshot-diff summary").click();
     await page.getByText("+Updated text",{exact:true}).waitFor();
     assert.equal(await page.locator(".diff-remove").textContent(),"-Old text\n");
-    const preview=page.locator("#source-list details").first();
+    const preview=page.locator(".row-tools > details").first();
     await preview.locator("summary").click();
     await page.getByText("Saved summary preview",{exact:true}).waitFor();
     await preview.locator("summary").focus();
@@ -250,6 +335,7 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     assert.equal(await preview.evaluate(node=>node.open),true);
     await page.getByRole("button",{name:"Page overview",exact:true}).click();
     await page.locator("#summary-account-warning").waitFor({state:"visible"});
+    if(!await page.locator("#summary-tools").isVisible()) await page.locator("#toggle-models").click();
     assert.equal(await page.getByRole("button",{name:"Summarize",exact:true}).isDisabled(),true);
     await page.evaluate(()=>localStorage.removeItem("summaryEligible"));
     await page.evaluate(()=>window.pagefolioTestSourceTimer());
@@ -270,9 +356,12 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     await page.getByRole("button",{name:"Sources",exact:true}).click();
     await page.getByText("Account B source",{exact:true}).waitFor();
     assert.equal(await page.getByText("Account A source",{exact:true}).count(),0);
+    await page.locator("#overview-tab").click();
     await page.locator("#save").evaluate(button=>{button.click();button.click();});
     await page.waitForFunction(()=>window.saveCalls && !document.querySelector("#save").disabled);
     assert.equal(await page.evaluate(()=>window.saveCalls),1);
+    await page.locator("#sources-tab").click();
+    if (!await page.locator("#more-tools").isVisible()) await page.locator("#more-toggle").click();
     for(const legacy of [true,false]) {
       await page.evaluate(value=>{window.legacyTools=value;return window.pagefolioTestSourceTimer();},legacy);
       await page.locator("#export-format").waitFor({state:legacy?"hidden":"visible",timeout:3000});
@@ -309,6 +398,7 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     await page.getByText("Connected",{exact:true}).waitFor();
     await page.getByRole("button",{name:"AI summary",exact:true}).click();
     await page.locator("#summary-account-warning").waitFor({state:"visible"});
+    if(!await page.locator("#summary-tools").isVisible()) await page.locator("#toggle-models").click();
     assert.equal(await page.getByRole("button",{name:"Summarize",exact:true}).isDisabled(),true);
     await page.getByRole("button",{name:"Sources",exact:true}).click();
     await page.getByText("Account B source",{exact:true}).waitFor();
@@ -352,6 +442,18 @@ const snapshot = { url: address, title: "Pagefolio reading example", truncated: 
     await page.evaluate(()=>localStorage.setItem("scope","account-B"));
     await page.goto("https://pagefolio.test/settings.html#setup");
     await page.locator("#setup-command").waitFor();
+    if (process.env.UI_SHOTS) {
+      await page.setViewportSize({width:960,height:800});
+      await page.goto("https://pagefolio.test/settings.html#general");
+      for (const [lang,theme] of [["zh","light"],["en","dark"]]) {
+        await page.locator("#interface-language").selectOption(lang);
+        await page.locator("#theme").selectOption(theme);
+        await page.evaluate(()=>scrollTo(0,0));
+        await page.screenshot({animations:"disabled",path:path.join(process.env.UI_SHOTS,lang+"-"+theme+"-settings.png")});
+      }
+      await page.setViewportSize({width:400,height:820});
+      await page.goto("https://pagefolio.test/settings.html#setup");
+    }
     for(const [os, command] of [["win","py -3"],["mac","/usr/bin/python3"],["linux","/usr/bin/python3"]]) {
       await page.locator("#setup-platform").selectOption(os);
       assert.equal(await page.locator("#setup-command").textContent(),command+" -I native/register.py fixture");

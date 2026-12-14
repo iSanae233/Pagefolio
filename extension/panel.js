@@ -1,3 +1,4 @@
+import { applyTheme, drawIcon } from "./icons.js";
 import { availableUpdate, checkUpdates } from "./updates.js";
 import { captureLoadedCaptions, documentText, pdfText } from "./documents.js";
 import { cacheGet, cachePut, cacheGeneration, summaryKey } from "./cache.js";
@@ -8,6 +9,7 @@ import { connectorError, localizeDocument, msg, normalizeLanguage, translate } f
 import { installSelectionClipper } from "./selection.js";
 import { buildOverview, overviewMarkdown, summaryInput, toArchivedDocument, toDocument, verifiedTargets } from "./overview.js";
 
+for (const node of document.querySelectorAll("[data-icon]")) drawIcon(node, node.dataset.icon);
 const panelWindowId = (await chrome.windows.getCurrent()).id;
 const hostName = "local.pagefolio.codex";
 const element = id => document.getElementById(id);
@@ -60,6 +62,15 @@ function status(id, message, state = "") {
   statuses.set(id, message);
   node.textContent = translate(message, language);
   node.dataset.state = state;
+  if (id === "connection") node.title = node.textContent;
+  if (id === "source-status") {
+    const busy = ["loadingSources", "refreshingSources"].includes(message?.key);
+    if (busy && !displayedSources.length) {
+      element("linked-count").textContent = element("local-count").textContent = "…";
+    }
+    element("source-list").setAttribute("aria-busy", String(busy));
+    refreshSources.classList.toggle("working", busy);
+  }
 }
 
 function localizedOption(key, value = "") {
@@ -137,7 +148,7 @@ function updateDestination() {
   element("destination-fields").hidden = !destination.hidden && !editingDestination;
   path.textContent = name ? project.selectedOptions[0]?.textContent + " › " + name : "";
   path.title = path.textContent;
-  change.textContent = t(editingDestination ? "done" : "change");
+  change.title = t(editingDestination ? "done" : "change") + " · " + path.textContent;
   change.setAttribute("aria-expanded", String(editingDestination));
   element("excerpt-destination").textContent = name
     ? t("excerptDestination", { chat: name }) : t("selectDestination");
@@ -164,6 +175,7 @@ function renderOverview({ lead, sections }, pageURL) {
   element("lead").replaceChildren(...lead.map(point => create("p", point)));
   const outline = element("sections");
   outline.replaceChildren();
+  element("outline-controls").open = false;
   element("outline-controls").hidden = !sections.length;
   element("section-jump").replaceChildren(placeholder("jumpSection"),
     ...sections.map((section, index) => new Option(section.title, String(index))));
@@ -220,6 +232,7 @@ function clearCapturedPage() {
   status("save-status", "");
   status("capture-status", msg("readingPage"));
   summaryView.hidden = true;
+  element("quick-ai").hidden = true;
   modelToggle.hidden = true;
   summaryTools.hidden = true;
   modelToggle.setAttribute("aria-expanded", "false");
@@ -287,6 +300,8 @@ function updateSummaryControls() {
   element("summary-account-warning").hidden = !connected || canSummarize();
   modelSelect.disabled = !canSummarize() || !models.size || Boolean(pendingSummary);
   summarize.disabled = !canSummarize() || !currentPage || !modelSelect.value || Boolean(pendingSummary);
+  element("quick-ai").hidden = !currentPage || Boolean(currentPage.summary);
+  element("quick-ai").disabled = Boolean(pendingSummary);
   regenerate.disabled = !canSummarize() || Boolean(pendingSummary) || !models.has(currentPage?.summary?.model);
   element("document-summary-warning").hidden = element("summary-account-warning").hidden;
   for (const control of document.querySelectorAll(".document-summary-controls")) {
@@ -317,6 +332,7 @@ function selectedOverview(page) {
 
 function showOverview(page, rerender = true) {
   const ai = selectedOverview(page);
+  if (!ai && statuses.get("summary-status")?.key === "cacheHit") status("summary-status", "");
   const clipped = ai ? ai.inputTruncated || page.truncated : page.truncated;
   const label = ai ? t("modelCaption", { model: models.get(ai.model)?.name ?? ai.model }) : t("localSummary");
   status("capture-status", clipped ? msg("shortened", { label })
@@ -646,10 +662,7 @@ function passageControl(url, target) {
   button.dataset.title = "sourcePassage";
   button.setAttribute("aria-label", t("sourcePassage"));
   button.title = t("sourcePassage");
-  const icon = create("span");
-  icon.className = "passage-icon";
-  icon.setAttribute("aria-hidden", "true");
-  button.append(icon);
+  drawIcon(button, "target");
   button.addEventListener("click", () => jumpToPassage(url, target));
   return button;
 }
@@ -826,6 +839,27 @@ async function retrySourceLink(button, source, threadId) {
   }
 }
 
+function iconControl(tag, name, key) {
+  const node = create(tag);
+  node.className = "icon-button";
+  node.dataset.title = node.dataset.label = key;
+  node.title = t(key);
+  node.setAttribute("aria-label", node.title);
+  drawIcon(node, name);
+  return node;
+}
+
+const shortDate = value => new Date(value).toLocaleDateString(language, {
+  year: "numeric", month: "short", day: "numeric",
+});
+let cacheTime;
+function displayCacheTime(value) {
+  cacheTime = value;
+  element("cache-time").textContent = value ? t("cacheUpdated", {
+    time: new Date(value).toLocaleString(language, { dateStyle: "medium", timeStyle: "short" }),
+  }) : "";
+}
+
 function sourceRow(source, threadId) {
   const url = new URL(source.url);
   const row = create("li");
@@ -844,17 +878,33 @@ function sourceRow(source, threadId) {
   kind.className = "source-kind";
   const domain = create("span", url.hostname);
   domain.className = "source-site";
-  const arrow = create("span", isExcerpt ? "" : "↗");
-  arrow.className = isExcerpt ? "passage-icon source-arrow" : "source-arrow";
+  const arrow = create("span");
+  drawIcon(arrow, isExcerpt ? "target" : "external");
+  arrow.className = "source-arrow";
   arrow.setAttribute("aria-hidden", "true");
   const meta = create("span");
   meta.className = "source-meta";
   meta.append(kind, domain);
-  if (source.savedAt) meta.append(create("span", new Date(source.savedAt).toLocaleDateString()));
-  if (source.favorite) meta.append(create("span", "★"));
+  if (source.savedAt) meta.append(create("span", shortDate(source.savedAt)));
+  link.title = title.textContent;
   content.append(title, meta);
   link.append(content, arrow);
-  row.append(link);
+  const more = create("details");
+  more.className = "row-tools";
+  more.append(iconControl("summary", "more", "rowMore"));
+  const copyURL = localizedText(create("button"), "copyURL");
+  copyURL.className = "text-button";
+  copyURL.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(url.href);
+      status("source-action-status", msg("urlCopied"), "success");
+    } catch { status("source-action-status", msg("copyURLFailed"), "error"); }
+  });
+  const actions = create("div");
+  actions.className = "preview-actions";
+  actions.append(copyURL);
+  more.append(actions);
+  row.append(link, more);
   if (source.snapshotId) {
     const relation = create("div");
     relation.className = "source-relation";
@@ -872,11 +922,12 @@ function sourceRow(source, threadId) {
       relation.append(retry);
     }
     const scope = connectorScope;
-    const actions = create("div");
-    actions.className = "preview-actions";
-    const action = (label, handler) => {
-      const button = localizedText(create("button"), label);
-      button.className = "text-button";
+    const action = (label, handler, star = false) => {
+      const button = star ? iconControl("button", "star", label) : localizedText(create("button"), label);
+      if (star) {
+        button.classList.add("favorite");
+        button.setAttribute("aria-pressed", String(Boolean(source.favorite)));
+      } else button.className = "text-button";
       button.addEventListener("click", async () => {
         if (!activeSelection(threadId, scope) || !await verifyConnection()) return;
         button.disabled = true;
@@ -886,18 +937,23 @@ function sourceRow(source, threadId) {
         } catch { status("source-action-status", msg("connectorRequest"), "error"); }
         finally { button.disabled = false; }
       });
-      actions.append(button);
+      (star ? row : actions).append(button);
     };
-    action(source.favorite ? "unfavorite" : "favorite", () => host("editSource", { threadId, snapshotId: source.snapshotId, favorite: !source.favorite }));
+    action(source.favorite ? "unfavorite" : "favorite", () => host("editSource", { threadId, snapshotId: source.snapshotId, favorite: !source.favorite }), true);
     action("editNote", async () => {
       const note = prompt(t("editNote"), source.note || "");
       if (note !== null) await host("editSource", { threadId, snapshotId: source.snapshotId, note: note.slice(0, 2000) });
     });
     if (state === "linked") action("unlinkSource", () =>
       confirm(t("unlinkConfirm")) && host("unlinkSource", { threadId, snapshotId: source.snapshotId }));
-    row.append(relation, actions, sourcePreview(source, threadId));
+    if (state !== "linked") row.append(relation);
+    more.append(sourcePreview(source, threadId));
   }
   return row;
+}
+
+function sourceGroupKey(item, url = new URL(item.url)) {
+  return (item.association === "linked" ? "chat:" : "local:") + url.href;
 }
 
 function mergeSources(sources) {
@@ -906,14 +962,14 @@ function mergeSources(sources) {
     try {
       const url = new URL(source.url);
       if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
-      const key = source.snapshotId || url.href;
+      const key = source.snapshotId || sourceGroupKey(source, url);
       const current = links.get(key);
-      if (!current || (!current.snapshotId && source.snapshotId) || (!current.title && source.title)) {
+      if (!current || (!current.title && source.title)) {
         links.set(key, {
           url: source.url, title: typeof source.title === "string" ? source.title : "",
           snapshotId: source.snapshotId ?? current?.snapshotId, kind: source.kind ?? current?.kind,
           savedAs: source.savedAs ?? current?.savedAs, summaryModel: source.summaryModel ?? current?.summaryModel,
-          association: source.snapshotId ? source.association ?? "unknown" : current?.association,
+          association: source.association ?? "unknown",
           savedAt: source.savedAt ?? current?.savedAt, favorite: source.favorite === true, note: source.note ?? current?.note,
         });
       }
@@ -922,12 +978,12 @@ function mergeSources(sources) {
     }
   }
   const results = [...links.values()];
-  const snapshotURLs = new Set(results.filter(source => source.snapshotId).map(source => new URL(source.url).href));
-  return results.filter(source => source.snapshotId || !snapshotURLs.has(new URL(source.url).href));
+  const snapshotURLs = new Set(results.filter(source => source.snapshotId).map(item => sourceGroupKey(item)));
+  return results.filter(source => source.snapshotId || !snapshotURLs.has(sourceGroupKey(source)));
 }
 
-// Preserve the existing Codex cache namespace across upgrades.
-const cacheKey = (threadId, scope = connectorScope) => scope ? "sources:codex:" + scope + ":" + threadId : null;
+// Old indexes mixed conversation URLs with attachments and cannot identify their origin.
+const cacheKey = (threadId, scope = connectorScope) => scope ? "sources:codex:v2:" + scope + ":" + threadId : null;
 
 async function cachedSources(threadId, scope = connectorScope) {
   const key = cacheKey(threadId, scope);
@@ -954,16 +1010,19 @@ function fetchSources(threadId) {
     const feeds = await Promise.allSettled([
       readPages("listNativeSources", { threadId, linksOnly: true }, "sources"),
       readPages("listSources", { threadId }, "sources"),
-      readPages("listProvidedSources", { threadId, batch: true }, "sources"),
       readPages("listImportedLinks", { threadId }, "sources"),
     ]);
-    const [native, saved, provided, imported] = feeds;
+    const [native, saved, imported] = feeds;
     const linked = new Set((native.value ?? []).map(item => item.linkedSnapshotId).filter(Boolean));
     const snapshots = (saved.value ?? []).map(source => ({
       ...source,
       association: linked.has(source.snapshotId) ? "linked" : native.status === "fulfilled" ? "local" : "unknown",
     }));
-    const sources = mergeSources([...(native.value ?? []), ...snapshots, ...(provided.value ?? []), ...(imported.value ?? [])]);
+    const sources = mergeSources([
+      ...(native.value ?? []).map(item => ({ ...item, association: "linked" })),
+      ...snapshots,
+      ...(imported.value ?? []).map(item => ({ ...item, association: "local" })),
+    ]);
     const incomplete = feeds.some(feed => feed.status === "rejected");
     if (!incomplete && connectorScope === scope && cacheEpoch === epoch) await storeSources(threadId, sources, generation, scope);
     return { sources, incomplete };
@@ -972,10 +1031,37 @@ function fetchSources(threadId) {
   return request;
 }
 
+let sourceReady = false;
+let sourcesIncomplete = false;
+let localView = false;
+function selectWebView(local) {
+  localView = local;
+  element("linked-web").setAttribute("aria-pressed", String(!local));
+  element("local-web").setAttribute("aria-pressed", String(local));
+  sourceSearch.value = "";
+  sourceTypeFilter.value = "";
+  applySourceFilter();
+  if (!displayedSources.length && !sourcesIncomplete && sourceReady) showSourceCount(0);
+}
+element("linked-web").addEventListener("click", () => selectWebView(false));
+element("local-web").addEventListener("click", () => selectWebView(true));
+for (const name of ["filter", "more"]) {
+  const button = element(name + "-toggle");
+  const tools = element(name + "-tools");
+  button.addEventListener("click", () => {
+    tools.hidden = !tools.hidden;
+    button.setAttribute("aria-expanded", String(!tools.hidden));
+  });
+}
+
 function applySourceFilter() {
   const query = sourceSearch.value.trim().toLocaleLowerCase();
   const type = sourceTypeFilter.value;
-  const filtered = displayedSources.filter(source => {
+  const linkedCount = displayedSources.filter(item => item.association === "linked").length;
+  element("linked-count").textContent = sourcesIncomplete ? "–" : linkedCount;
+  element("local-count").textContent = sourcesIncomplete ? "–" : displayedSources.length - linkedCount;
+  const group = displayedSources.filter(item => (item.association !== "linked") === localView);
+  const filtered = group.filter(source => {
     if (type && sourceType(source) !== type) return false;
     const domain = new URL(source.url).hostname;
     return !query || (source.title + " " + domain).toLocaleLowerCase().includes(query);
@@ -993,7 +1079,7 @@ function applySourceFilter() {
   const previous = new Map();
   if (connectorCapabilities?.snapshotDiff) {
     const last = new Map();
-    const history = displayedSources.filter(item => item.snapshotId && item.kind !== "excerpt" && item.savedAt);
+    const history = group.filter(item => item.snapshotId && item.kind !== "excerpt" && item.savedAt);
     for (const item of history.sort((a, b) => a.savedAt.localeCompare(b.savedAt))) {
       previous.set(item, last.get(item.url));
       last.set(item.url, item);
@@ -1002,18 +1088,20 @@ function applySourceFilter() {
   element("source-list").replaceChildren(...filtered.map(source => {
     const row = sourceRow(source, displayedSourceThread);
     if (previous.get(source)) {
-      row.append(comparison(source, previous.get(source), displayedSourceThread, connectorScope));
+      row.querySelector(".row-tools").append(comparison(source, previous.get(source), displayedSourceThread, connectorScope));
     }
     return row;
   }));
   status("source-filter-status", query || type
     ? msg(filtered.length ? "sourceFilterCount" : "sourceFilterEmpty", {
-      count: filtered.length, total: displayedSources.length,
-    }) : "");
+      count: filtered.length, total: group.length,
+    }) : !group.length && displayedSources.length && !sourcesIncomplete
+      ? msg(localView ? "noLocalWeb" : "noSources") : "");
 }
 
-function renderSources(sources) {
-  if (JSON.stringify(displayedSources) === JSON.stringify(sources) && sources.length) return;
+function renderSources(sources, partial = false) {
+  if (sourcesIncomplete === partial && sources.length && JSON.stringify(displayedSources) === JSON.stringify(sources)) return;
+  sourcesIncomplete = partial;
   displayedSources = sources;
   applySourceFilter();
   updateSave();
@@ -1088,8 +1176,8 @@ async function exportSelectedChat() {
 }
 
 function showSourceCount(count) {
-  const key = count === 0 ? "noSources" : count === 1 ? "oneLink" : "linkCount";
-  status("source-status", msg(key, { count }));
+  sourceReady = true;
+  status("source-status", count ? "" : msg(localView ? "noLocalWeb" : "noSources"));
 }
 
 const sourceControlsActive = () => {
@@ -1103,18 +1191,22 @@ async function loadSources(refresh = false, alreadyVerified = false, background 
   const threadId = chat.value;
   const scope = connectorScope;
   element("source-header").hidden = !threadId;
-  element("source-heading").textContent = chat.selectedOptions[0]?.textContent ?? "";
   openChat.disabled = !threadId || chat.disabled || openingChat;
   refreshSources.disabled = !threadId || chat.disabled || refresh || sourceLoads.has(threadId);
   if (displayedSourceThread !== threadId) {
     displayedSourceThread = threadId;
+    sourceReady = false;
+    displayCacheTime(null);
+    for (const name of ["filter", "more"]) {
+      element(name + "-toggle").setAttribute("aria-expanded", "false");
+      element(name + "-tools").hidden = true;
+    }
+    renderSources([]);
+    selectWebView(false);
     status("open-chat-status", "");
     status("source-action-status", "");
-    sourceSearch.value = "";
-    sourceTypeFilter.value = "";
     exportResult = undefined;
     revealButton.hidden = true;
-    renderSources([]);
     status("source-status", msg(threadId ? "loadingSources" : "selectDestination"));
   }
   if (!threadId) return;
@@ -1125,15 +1217,16 @@ async function loadSources(refresh = false, alreadyVerified = false, background 
   if (!active()) return;
   if (background && sourceControlsActive()) return;
   if (cached) {
-    renderSources(cached.sources);
-    element("cache-time").textContent = t("cacheUpdated", { time: new Date(cached.updatedAt).toLocaleString() });
+    renderSources(cached.sources, false);
+    displayCacheTime(cached.updatedAt);
     if (!refresh && !sourceLoads.has(threadId) && Date.now() - cached.updatedAt < 300_000) {
       refreshSources.disabled = chat.disabled;
       showSourceCount(cached.sources.length);
       return;
     }
-  } else element("cache-time").textContent = "";
+  } else displayCacheTime(null);
 
+  sourceReady = false;
   refreshSources.disabled = true;
   status("source-status", msg(cached ? "refreshingSources" : "loadingSources"));
   const { sources, incomplete } = await fetchSources(threadId);
@@ -1149,12 +1242,12 @@ async function loadSources(refresh = false, alreadyVerified = false, background 
       showSourceCount(displayedSources.length);
       return;
     }
-    renderSources(cached ? mergeSources([...sources, ...cached.sources]) : sources);
+    renderSources(cached ? mergeSources([...sources, ...cached.sources]) : sources, true);
     status("source-status", msg(cached ? "sourceRefreshError" : "someSources"), "error");
   } else {
     renderSources(sources);
     showSourceCount(sources.length);
-    element("cache-time").textContent = t("cacheUpdated", { time: new Date().toLocaleString() });
+    displayCacheTime(Date.now());
   }
 }
 
@@ -1337,7 +1430,10 @@ async function loadDocuments() {
     for (const record of rows) {
       const row = create("li");
       const heading = create("strong", record.title);
-      const meta = create("p", record.kind.toUpperCase() + "  " + new Date(record.savedAt).toLocaleDateString());
+      const meta = create("p", record.kind.toUpperCase() + "  ");
+      const stamp = create("time", shortDate(record.savedAt));
+      stamp.dateTime = record.savedAt;
+      meta.append(stamp);
       meta.className = "source-site";
       const details = create("details");
       const summary = localizedText(create("summary"), "documentSummary");
@@ -1554,6 +1650,7 @@ async function restoreBackup(file) {
 }
 
 function showDocuments() {
+  document.querySelector("main").scrollTop = 0;
   element("overview").hidden = true;
   element("sources").hidden = true;
   element("documents").hidden = false;
@@ -1565,6 +1662,7 @@ function showDocuments() {
 
 
 function showSources(active) {
+  document.querySelector("main").scrollTop = 0;
   element("documents").hidden = true;
   element("documents-tab").setAttribute("aria-pressed", "false");
   element("overview").hidden = active;
@@ -1586,9 +1684,10 @@ function applyLanguage() {
   localizeDocument(language);
   showUpdate();
   for (const [id, message] of statuses) element(id).textContent = translate(message, language);
-  if (!element("source-header").hidden) {
-    element("source-heading").textContent = chat.selectedOptions[0]?.textContent ?? "";
-  }
+  if (displayedSources.length) applySourceFilter();
+  if (cacheTime) displayCacheTime(cacheTime);
+  for (const stamp of document.querySelectorAll("#document-list time")) stamp.textContent = shortDate(stamp.dateTime);
+  element("connection").title = element("connection").textContent;
   if (currentPage) showOverview(currentPage, false);
   updateSave();
 }
@@ -1609,7 +1708,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     pendingUpdate = availableUpdate(changes.releaseCheck.newValue);
     showUpdate();
   }
-  if (changes.theme) document.documentElement.dataset.theme = changes.theme.newValue || "system";
+  if (changes.theme) applyTheme(changes.theme.newValue || "system");
   if (changes.persistCache || changes.cacheReset) {
     ++cacheEpoch;
     cacheEnabled = changes.persistCache ? changes.persistCache.newValue !== false : cacheEnabled;
@@ -1667,6 +1766,11 @@ revealButton.addEventListener("click", () => {
   if (exportResult) host("revealExport", { name: exportResult.name }).catch(() => {
     status("source-action-status", msg("revealExportFailed"), "error");
   });
+});
+element("quick-ai").addEventListener("click", () => {
+  if (!summarize.disabled) generateSummary();
+  else if (summaryTools.hidden) modelToggle.click();
+  else modelSelect.focus();
 });
 modelToggle.addEventListener("click", () => {
   summaryTools.hidden = !summaryTools.hidden;
@@ -1766,9 +1870,26 @@ element("backup-file").addEventListener("change", async event => {
   event.target.value = "";
 });
 element("source-sort").addEventListener("change", applySourceFilter);
-element("expand-sections").addEventListener("click", () => element("sections").querySelectorAll("details").forEach(node => node.open = true));
-element("collapse-sections").addEventListener("click", () => element("sections").querySelectorAll("details").forEach(node => node.open = false));
+const directory = element("outline-controls");
+function closeDirectory() {
+  if (!directory.open) return;
+  directory.open = false;
+  directory.querySelector("summary").focus({ preventScroll: true });
+}
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") closeDirectory();
+});
+document.addEventListener("click", event => {
+  if (!directory.contains(event.target)) directory.open = false;
+});
+for (const action of ["expand", "collapse"]) {
+  element(action + "-sections").addEventListener("click", () => {
+    element("sections").querySelectorAll("details").forEach(node => node.open = action === "expand");
+    closeDirectory();
+  });
+}
 element("section-jump").addEventListener("change", event => {
+  closeDirectory();
   const node = element("sections").querySelector('details[data-section="' + Number(event.target.value) + '"]');
   if (node) { for (let parent = node; parent; parent = parent.parentElement) if (parent.tagName === "DETAILS") parent.open = true; node.scrollIntoView({ block: "start" }); }
 });
@@ -1802,7 +1923,7 @@ element("summary-mode").value = ["quick", "deep", "technical", "study", "custom"
 element("summary-language").value = ["zh", "en", "original"].includes(preferences.summaryLanguage) ? preferences.summaryLanguage : language;
 element("summary-instruction").value = preferences.summaryInstruction || "";
 element("summary-instruction").hidden = element("summary-mode").value !== "custom";
-document.documentElement.dataset.theme = preferences.theme || "system";
+applyTheme(preferences.theme || "system");
 pendingUpdate = availableUpdate(preferences.releaseCheck);
 applyLanguage();
 if (preferences.autoCheckUpdates === true) checkUpdates().catch(() => {});

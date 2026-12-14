@@ -73,7 +73,7 @@ A signed CRX may also be distributed with a release. Whether direct CRX installa
 
 Open **Settings → Connection → Test connection**. The panel shows the extension ID, connector version and protocol. A missing host calls for registration with the displayed ID. If the Codex executable moved, register its new path with `--codex`. If the workspace cannot be verified, check sign-in and App Server compatibility. A model-list failure can be retried without reinstalling the connector.
 
-Pagefolio 1.3.0 accepts protocol 1 and recognizes pre-protocol connectors 1.1.0 and 1.2.0. A matching protocol does not guarantee access to every Codex feature. The extension checks account scope and AI summary availability separately.
+Pagefolio 1.4.0 accepts protocol 1 and recognizes pre-protocol connectors 1.1.0 and 1.2.0. A matching protocol does not guarantee access to every Codex feature. The extension checks account scope and AI summary availability separately.
 
 ### Check for updates
 
@@ -92,11 +92,11 @@ Downloads and installation are manual. Upgrades retain Codex selections, caches,
 ## How it works
 
 1. **Read** — Capture the current webpage and browse a structured local overview.
-2. **Summarize** — Optionally choose a Codex model to produce a more detailed summary.
+2. **Summarize** — Use the sliders beside the summary to select a model and mode. With a default model selected, clicking **AI summary** sends the extracted text to that model in one step.
 3. **Organize** — Select a Project and Chat, then save the webpage, its summary, or a selected excerpt.
 4. **Revisit** — Open Sources to browse the selected chat's saved links and local snapshots, or open the chat in Codex.
 
-Sources displays browser-accessible web resources associated with the selected chat, rather than every URL mentioned in its conversation. Non-web attachments remain separate. If registration of a saved source fails, Pagefolio retains the local copy and allows a retry.
+**Sources → Linked** shows web attachments reported by Codex for the selected chat. Plain URLs in messages are excluded. **Local** collects imported links and snapshots with missing or unconfirmed associations. The first visit after upgrading reloads the source index and leaves the snapshot files intact. Non-web attachments remain separate. If registration of a saved source fails, Pagefolio retains the local copy and allows a retry.
 
 ## Local documents
 
@@ -125,9 +125,9 @@ The storage location can be changed in Settings. Existing archives remain in pla
 
 ### Snapshot history and export
 
-With the 1.3.0 connector, saving the same URL and body reuses the snapshot. Pagefolio checks the existing attachment and retries missing links. A changed body creates a separate snapshot. **Sources → Compare previous** shows the changes against the preceding saved version of that URL in the selected chat. The preview compares the first 3,000 lines and displays up to 400 diff lines or 24,000 characters. It only compares saved captures.
+With the 1.3.0 connector, saving the same URL and body reuses the snapshot. Pagefolio checks the existing attachment and retries missing links. A changed body creates a separate snapshot. **Sources → Row menu (⋯) → Compare previous** shows the changes against the preceding saved version of that URL in the same group and chat. The preview compares the first 3,000 lines and displays up to 400 diff lines or 24,000 characters. It only compares saved captures.
 
-For Obsidian, choose **Sources → Obsidian → Export chat sources**. Extract the ZIP into a new folder in your vault and open `Pagefolio.md`. Notes under `materials/` include title, source URL, capture time, favorite status and a Pagefolio tag in YAML frontmatter. The index links to those notes and lists other URLs. Use the standard Markdown ZIP to keep raw snapshots or a backup for restoration.
+For Obsidian, choose **Sources → Top menu (⋯) → Obsidian → Export chat sources**. Extract the ZIP into a new folder in your vault and open `Pagefolio.md`. Notes under `materials/` include title, source URL, capture time, favorite status and a Pagefolio tag in YAML frontmatter. The index links to those notes and lists other URLs. Use the standard Markdown ZIP to keep raw snapshots or a backup for restoration.
 
 ### Export and backup
 

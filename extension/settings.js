@@ -1,3 +1,4 @@
+import { drawIcon, applyTheme } from "./icons.js";
 import { availableUpdate, checkUpdates, installedVersion, matchesRelease } from "./updates.js";
 import { connectorIssue, supportsConnector, HOST } from "./native.js";
 import { clearCache } from "./cache.js";
@@ -16,7 +17,7 @@ const defaults = {
 
 function update() {
   language = normalizeLanguage(preferences.interfaceLanguage);
-  document.documentElement.dataset.theme = preferences.theme;
+  applyTheme(preferences.theme);
   localizeDocument(language);
   renderUpdates();
   renderConnection();
@@ -76,7 +77,10 @@ document.getElementById("extension-id").textContent = chrome.runtime.id;
 let connectionInfo;
 let connectionState = "connecting";
 
+let lastCheck;
 function renderConnection() {
+  document.getElementById("checked-time").textContent = lastCheck
+    ? t("lastConnection", { time: lastCheck.toLocaleTimeString(language, { timeStyle: "short" }) }) : "";
   const result = document.getElementById("connection-result");
   result.textContent = t(connectionState);
   result.dataset.error = String(!["connected", "connecting"].includes(connectionState));
@@ -145,6 +149,7 @@ async function refreshConnection() {
     if (current === generation) connectionState = connectionInfo ? "modelListFailed" : "hostMissing";
   } finally {
     if (current === generation) {
+      lastCheck = new Date();
       testConnection.disabled = false;
       renderConnection();
     }
@@ -289,3 +294,21 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   update();
 });
+
+const navigation = [...document.querySelectorAll("nav a")];
+const symbols = { setup: "spark", general: "settings", ai: "adjust", connections: "plug", updates: "refresh", data: "folder", about: "about" };
+for (const link of navigation) drawIcon(link, symbols[link.hash.slice(1)]);
+function markSection() {
+  const target = navigation.find(link => link.hash === location.hash);
+  const bottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+  const atEnd = bottom && target && document.querySelector(target.hash).getBoundingClientRect().top >= 0;
+  const active = atEnd ? target : navigation.filter(link => document.querySelector(link.hash).getBoundingClientRect().top < 100).at(-1)
+    ?? navigation.find(link => link.hash === "#general");
+  for (const link of navigation) {
+    if (link === active) link.setAttribute("aria-current", "location");
+    else link.removeAttribute("aria-current");
+  }
+}
+window.addEventListener("scroll", markSection, { passive: true });
+window.addEventListener("hashchange", markSection);
+markSection();

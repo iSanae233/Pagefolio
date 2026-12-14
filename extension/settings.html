@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pagefolio Settings</title>
+  <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="settings.css">
   <script type="module" src="settings.js"></script>
 </head>
@@ -16,13 +17,13 @@
     </header>
     <div class="settings-layout">
       <nav aria-label="Settings">
-        <a href="#setup" data-text="setup">开始使用</a>
-        <a href="#general" data-text="general">常规</a>
-        <a href="#appearance" data-text="appearance">外观</a>
-        <a href="#ai" data-text="aiSettings">AI</a>
-        <a href="#connections" data-text="integration">连接</a>
-        <a href="#updates" data-text="updates">更新</a>
-        <a href="#data" data-text="dataSettings">数据</a>
+        <a href="#setup"><span data-text="setup">开始使用</span></a>
+        <a href="#general"><span data-text="general">常规</span></a>
+        <a href="#ai"><span data-text="aiSettings">AI</span></a>
+        <a href="#connections"><span data-text="integration">连接</span></a>
+        <a href="#updates"><span data-text="updates">更新</span></a>
+        <a href="#data"><span data-text="dataSettings">数据</span></a>
+        <a href="#about"><span data-text="about"></span></a>
       </nav>
       <div class="settings-content">
         <section id="setup">
@@ -44,7 +45,7 @@
               </li>
               <li><a href="#connections" id="verify-setup" data-text="setupVerify"></a></li>
             </ol>
-            <a href="#general" data-text="setupSkip"></a>
+            <a href="#general"><span data-text="setupSkip"></span></a>
           </details>
         </section>
         <section id="general">
@@ -52,10 +53,7 @@
           <div class="setting-row"><div><label for="interface-language" data-text="language">界面语言</label><p data-text="languageHint">用于 Pagefolio 界面。</p></div>
             <select id="interface-language" data-preference="interfaceLanguage"><option value="zh">简体中文</option><option value="en">English</option></select>
           </div>
-        </section>
-        <section id="appearance">
-          <h2 data-text="appearance">主题</h2>
-          <div class="setting-row"><label for="theme" data-text="theme">主题</label><select id="theme" data-preference="theme"><option value="system" data-text="themeSystem">跟随系统</option><option value="light" data-text="themeLight">浅色</option><option value="dark" data-text="themeDark">深色</option></select></div>
+          <div class="setting-row" id="appearance"><label for="theme" data-text="theme">主题</label><select id="theme" data-preference="theme"><option value="system" data-text="themeSystem">跟随系统</option><option value="light" data-text="themeLight">浅色</option><option value="dark" data-text="themeDark">深色</option></select></div>
         </section>
         <section id="ai">
           <h2 data-text="aiSettings">AI</h2>
@@ -67,12 +65,12 @@
         <section id="connections">
           <h2 data-text="integration">连接</h2>
           <div class="setting-row"><span data-text="provider">连接器</span><span class="connection-detail">Codex</span></div>
-          <div class="setting-row"><p class="connection-message" id="connection-result" role="status"></p>
+          <div class="setting-row"><div><p class="connection-message" id="connection-result" role="status"></p><p id="checked-time"></p></div>
             <button type="button" id="test-connection" data-text="connectionTest">检测连接</button>
           </div>
           <div class="setting-row"><span data-text="extensionId">扩展 ID</span><code class="connection-detail" id="extension-id"></code></div>
           <div class="setting-row"><span data-text="connectorVersion">连接器版本</span><span class="connection-detail" id="connector-version" role="status">…</span></div>
-          <div class="setting-row" id="upgrade-connector" hidden><p data-text="upgradeConnector"></p><a href="#setup" data-text="setupTitle"></a></div>
+          <div class="setting-row" id="upgrade-connector" hidden><p data-text="upgradeConnector"></p><a href="#setup"><span data-text="setupTitle"></span></a></div>
         </section>
         <section id="updates">
           <h2 data-text="updates">更新</h2>
@@ -100,12 +98,21 @@
             </div>
             <input type="checkbox" id="auto-check" data-preference="autoCheckUpdates" aria-describedby="check-hint">
           </div>
+          <div class="setting-row"><a href="https://github.com/iSanae233/Pagefolio/attestations" target="_blank" rel="noopener" data-text="provenance"></a></div>
         </section>
         <section id="data">
           <h2 data-text="dataSettings">数据</h2>
           <div class="setting-row"><div><label for="persist-cache" data-text="persistCache">持久化缓存</label><p data-text="cacheHint">只缓存摘要和来源索引。</p></div><input type="checkbox" id="persist-cache" data-preference="persistCache" checked></div>
           <div class="setting-row"><span data-text="clearCache">清除缓存</span><button id="clear-cache" type="button" data-text="clearCache">清除缓存</button></div>
           <div class="setting-row stack"><label for="storage-path" data-text="storageLocation">存储位置</label><p id="storage-path" class="connection-detail"></p><p data-text="storageHint">新的归档使用所选文件夹，旧资料保持原位。</p><button id="choose-storage" type="button" data-text="chooseStorage">选择文件夹</button></div>
+        </section>
+        <section id="about">
+          <h2 data-text="about"></h2>
+          <div class="setting-row about-links">
+            <a href="https://github.com/iSanae233/Pagefolio" target="_blank" rel="noopener" data-text="repository"></a>
+            <a href="https://github.com/iSanae233/Pagefolio/issues" target="_blank" rel="noopener" data-text="reportIssue"></a>
+            <span>Apache-2.0</span>
+          </div>
         </section>
         <p id="settings-status" class="settings-status" role="status"></p>
       </div>

@@ -1,0 +1,53 @@
+:root {
+  color-scheme: light;
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  --background: #fff;
+  --canvas: #f7f8fa;
+  --surface: #fff;
+  --ink: #202124;
+  --text: var(--ink);
+  --muted: #60646e;
+  --line: #e5e6eb;
+  --accent: #5946ba;
+  --accent-ink: white;
+  --wash: #f1effc;
+  --rail: #a897ed;
+  --connected: #187451;
+  --error: #ad352f;
+  --blue: #4383bf;
+  --green: #308974;
+  --amber: #b87b32;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #191919;
+  --canvas: #161616;
+  --surface: #232323;
+  --ink: #ececec;
+  --muted: #b1b1b5;
+  --line: #39393b;
+  --accent: #b9a9ff;
+  --accent-ink: #221d39;
+  --wash: #312c43;
+  --rail: #9080cb;
+  --connected: #64c9a0;
+  --error: #ffad9f;
+  --blue: #75bcee;
+  --green: #54c6ad;
+  --amber: #e8b65a;
+}
+svg {
+  display: block;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+button, a, summary { transition: background-color .14s, color .14s; }
+@media (prefers-reduced-motion: reduce) {
+  button, a, summary { transition: none; }
+}
